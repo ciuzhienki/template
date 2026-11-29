@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Writes LICENSE.txt from the text of GitHub's license API, the source of choosealicense.com, with the year and the holder in place of its placeholders, as the Choose a License extension of VS Code does. The holder is license.author of Git, a key of its own for a holder other than the author of the commits, or else user.name <user.email>.
+#
+# usage: license <key>
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/../template/scripts" && pwd)/log
+log() { "$LOG" "$1" starters/license "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 1)) || fail "usage: license <key>"
+# A project that the template is applied to keeps its license.
+if [[ -e LICENSE.txt ]]; then
+  log W "keeps the LICENSE.txt that exists"
+  exit 0
+fi
+for tool in curl git jq; do
+  command -v "$tool" >/dev/null || fail "$tool not found (hint: install it)"
+done
+if ! holder=$(git config license.author); then
+  holder=$(git config user.name) || fail "git config user.name is not set (hint: set it, then copy again)"
+  if email=$(git config user.email); then
+    holder="$holder <$email>"
+  fi
+fi
+# Without a token, the API allows few requests from one address; curl reads the header from standard input, so the token stays out of the process list.
+auth=${GITHUB_TOKEN:+"Authorization: Bearer $GITHUB_TOKEN"}
+if ! text=$(printf '%s\n' "$auth" |
+  curl -fsSL -H 'Accept: application/vnd.github+json' -H @- "https://api.github.com/licenses/$1" | jq -er .body); then
+  log W "cannot fetch the license '$1'; skipping LICENSE.txt (hint: add LICENSE.txt manually before the first commit)"
+  exit 0
+fi
+# The placeholders differ by license: [year] and [fullname] in MIT and BSD, [yyyy] and [name of copyright owner] in Apache, <year> and <name of author> in the GPL family; the others have none. The quotes keep & in the holder from standing for the match.
+year=$(date +%Y)
+for placeholder in '[year]' '[yyyy]' '<year>'; do
+  text=${text//"$placeholder"/"$year"}
+done
+for placeholder in '[fullname]' '[name of copyright owner]' '<name of author>'; do
+  text=${text//"$placeholder"/"$holder"}
+done
+printf '%s\n' "$text" >LICENSE.txt

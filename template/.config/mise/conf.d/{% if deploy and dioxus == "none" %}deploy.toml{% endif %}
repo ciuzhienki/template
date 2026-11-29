@@ -1,0 +1,5 @@
+# TEMPLATE MANAGED
+[tasks."deploy:ssh"]
+description = "Ship the files and directories that -s names to the server, or roll back with -b: mise run deploy:ssh -- (-s <source>... | -b) [-k <count>] [-r <command>] <host> [<path>]"
+# A task of this name in mise.toml replaces this one, to pass the sources, such as -s dist, or the server; -b then rolls back and ships none of them.
+run = "scripts/deploy/ssh"

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# The job of scripts/test that renders C++ alone, whose build compiles Catch2, so that it runs beside the other jobs rather than after the checks of full.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+render cpp --data 'languages=["cpp"]'
+setup cpp
+check cpp .config/mise/conf.d/cpp.toml .clang-format .clang-format-ignore .clang-tidy .cmakefmt.yaml \
+  CMakeLists.txt CMakePresets.json src/main.cpp src/main.test.cpp scripts/version/cmake
+cd "$tmp/cpp"
+# The environment of the project, whose module compiles through `sccache`.
+eval "$(mise env --shell bash)"
+wrappers cpp
+if command -v cmake >/dev/null && command -v ninja >/dev/null; then
+  # The dev preset turns on the sanitizers; without their runtimes it stops with a hint.
+  if cmake --preset dev >"$tmp/cmake.log" 2>&1; then
+    grep -q 'fsanitize=address,undefined' build/compile_commands.json || fail "cpp: the dev preset builds without the sanitizers"
+    log I "cpp configures with the sanitizers"
+  else
+    grep -q 'the sanitizers do not link' "$tmp/cmake.log" || fail "cpp: the CMake starter does not configure"
+    cmake --preset dev -DSANITIZE=OFF >/dev/null || fail "cpp: the CMake starter does not configure without the sanitizers"
+    log W "cpp configures without the sanitizers, whose runtimes this machine lacks"
+  fi
+  { cmake --build --preset dev && ctest --preset dev; } >/dev/null ||
+    fail "cpp: the CMake starter does not build or pass its tests"
+  # A file that clang-format skips passes --Werror as well, so one that is not formatted must fail.
+  printf 'int f(){return 0;}\n' >src/unformatted.cpp
+  ! clang-format --dry-run --Werror src/unformatted.cpp 2>/dev/null || fail "cpp: clang-format skips the files of the project"
+  rm src/unformatted.cpp
+  log I "cpp builds with cmake"
+fi

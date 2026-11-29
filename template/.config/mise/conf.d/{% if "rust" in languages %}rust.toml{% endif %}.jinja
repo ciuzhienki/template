@@ -1,0 +1,50 @@
+# TEMPLATE MANAGED
+# Rust comes from the system, with `rustup`; mise manages only the other tools.
+[tools]
+"aqua:taiki-e/cargo-llvm-cov" = "latest"
+cargo-insta = "latest"
+cargo-nextest = "latest"
+{% if rust_cross %}
+# `scripts/rust-cross` links with these for the architecture of the server, which `scripts/host-arch` asks for.
+"aqua:rust-cross/cargo-zigbuild" = "latest"
+zig = "latest"
+{% endif %}
+
+[tasks."fmt:rust"]
+run = "scripts/fmt/rust"
+
+[tasks."check:rust"]
+{% if dioxus == "fullstack" %}
+run = [
+  "cargo clippy --workspace --all-targets --features server -- --deny warnings",
+  "cargo clippy --workspace --all-targets --features web --target wasm32-unknown-unknown -- --deny warnings",
+]
+{% elif dioxus == "web" %}
+run = [
+  "cargo clippy --workspace --all-targets -- --deny warnings",
+  "cargo clippy --workspace --all-targets --target wasm32-unknown-unknown -- --deny warnings",
+]
+{% else %}
+run = "cargo clippy --workspace --all-targets -- --deny warnings"
+{% endif %}
+{% if dioxus == "none" %}
+
+[tasks."build:rust"]
+run = "cargo build --workspace"
+{% endif %}
+
+[tasks."test:rust"]
+# `cargo nextest` runs no documentation tests, so a library adds `cargo test --doc` to its tasks.
+run = "cargo nextest run --workspace --no-tests=warn{% if dioxus == 'fullstack' %} --features server{% endif %}"
+
+[vars]
+# The least line coverage of the Rust tests, in percent, below which coverage:rust fails; a [vars] table in mise.toml sets it for the project, and raises it as tests are added, so that coverage never falls back.
+coverage_floor = 0
+
+[tasks."coverage:rust"]
+description = "Run the Rust tests with coverage, fail when they run less than vars.coverage_floor percent of the lines, and warn below 80%; cargo-llvm-cov offers to install `llvm-tools-preview` where it is missing"
+run = [
+  "cargo llvm-cov nextest --workspace --no-tests=warn{% if dioxus == 'fullstack' %} --features server{% endif %}",
+  "cargo llvm-cov report --fail-under-lines {% raw %}{{ vars.coverage_floor }}{% endraw %} >/dev/null || { scripts/log E coverage:rust 'line coverage is below the floor of {% raw %}{{ vars.coverage_floor }}{% endraw %}% (hint: add tests, or find what lost its tests)'; exit 1; }",
+  "cargo llvm-cov report --fail-under-lines 80 >/dev/null || scripts/log W coverage:rust 'line coverage is below 80% (hint: add tests, and raise vars.coverage_floor in mise.toml to the TOTAL above)'",
+]

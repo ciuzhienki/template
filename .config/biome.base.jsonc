@@ -1,0 +1,1 @@
+../template/.config/{% if web or pandoc %}biome.base.jsonc{% endif %}

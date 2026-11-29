@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Downloads the pandoc filters of .config/pandoc.base.yaml, apa.csl, which pandoc.yaml opts into with `csl: apa.csl`, and the files given into vendor/pandoc/, the data directory, replacing a file only once its download is complete.
+#
+# usage: update/pandoc [<path> <url>]...
+#   path url  one more file, such as a style csl/ieee.csl, to download to <path> under vendor/pandoc/; a task of mise.toml passes the files of the project
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+DEST=$ROOT/vendor/pandoc
+# "<path under vendor/pandoc/> <URL>" for each file.
+FILES=(
+  "filters/diagram.lua https://raw.githubusercontent.com/pandoc-ext/diagram/main/_extensions/diagram/diagram.lua"
+  "filters/include-files.lua https://raw.githubusercontent.com/pandoc/lua-filters/master/include-files/include-files.lua"
+  "filters/list-table.lua https://raw.githubusercontent.com/pandoc/lua-filters/master/list-table/list-table.lua"
+  "csl/apa.csl https://raw.githubusercontent.com/citation-style-language/styles/master/apa.csl"
+)
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" update/pandoc "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# % 2 == 0)) || fail "usage: update/pandoc [<path> <url>]..."
+while (($#)); do
+  [[ $1 != /* && /$1/ != */../* && $1 != *[[:space:]]* ]] || fail "'$1' is not a path under vendor/pandoc/"
+  FILES+=("$1 $2")
+  shift 2
+done
+command -v curl >/dev/null || fail "curl not found (hint: install curl)"
+part=''
+trap 'rm -f "$part"' EXIT
+for entry in "${FILES[@]}"; do
+  read -r path url <<<"$entry"
+  mkdir -p "$(dirname "$DEST/$path")"
+  part=$DEST/$path.part
+  curl -fsSL -o "$part" "$url" || fail "cannot download $url (hint: check the network)"
+  mv "$part" "$DEST/$path"
+  part=''
+  log I "updated $path"
+done

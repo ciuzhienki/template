@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Prints the version of the CMake project, the VERSION of the first project() in CMakeLists.txt, which may span lines, or sets it to the given one.
+#
+# usage: cmake [<version>]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" version/cmake "$2"; }
+# This script, found before any cd, whose header usage prints.
+SELF=$(cd "$(dirname "$0")" && pwd)/${0##*/}
+cd "$ROOT"
+
+fail() {
+  log E "$1"
+  exit 1
+}
+# Prints the header's lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$SELF" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+current() {
+  awk '
+    {
+      line = $0
+      sub(/#.*/, "", line)
+      if (!in_proj && line ~ /(^|[[:space:]])project[[:space:]]*\(/) {
+        in_proj = 1
+      }
+      if (in_proj) {
+        if (match(line, /(^|[[:space:]])VERSION[[:space:]]+[0-9][0-9.]*/)) {
+          val = substr(line, RSTART, RLENGTH)
+          sub(/^.*VERSION[[:space:]]+/, "", val)
+          print val
+          exit
+        }
+        if (index(line, ")")) in_proj = 0
+      }
+    }' CMakeLists.txt
+}
+
+(($# <= 1)) || usage
+[[ -f CMakeLists.txt ]] || fail "CMakeLists.txt is missing"
+[[ -n $(current) ]] || fail "CMakeLists.txt has no project() with a VERSION"
+if ((! $#)); then
+  current
+  exit
+fi
+trap 'rm -f CMakeLists.txt.tmp' EXIT
+awk -v version="$1" '
+  {
+    if (!done) {
+      line = $0
+      sub(/#.*/, "", line)
+      if (!in_proj && line ~ /(^|[[:space:]])project[[:space:]]*\(/) {
+        in_proj = 1
+      }
+      if (in_proj) {
+        if (match(line, /(^|[[:space:]])VERSION[[:space:]]+[0-9][0-9.]*/)) {
+          prefix = substr($0, 1, RSTART - 1)
+          matched = substr($0, RSTART, RLENGTH)
+          rest = substr($0, RSTART + RLENGTH)
+          sub(/[0-9][0-9.]*$/, version, matched)
+          $0 = prefix matched rest
+          done = 1
+        }
+        if (index(line, ")")) in_proj = 0
+      }
+    }
+    print
+  }' CMakeLists.txt >CMakeLists.txt.tmp
+mv CMakeLists.txt.tmp CMakeLists.txt
+trap - EXIT
+[[ $(current) == "$1" ]] || fail "CMakeLists.txt still has version $(current)"

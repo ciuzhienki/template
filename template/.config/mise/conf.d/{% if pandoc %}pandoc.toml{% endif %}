@@ -1,0 +1,13 @@
+# TEMPLATE MANAGED
+[tools]
+bibtex-tidy = "latest"
+pandoc = "latest"
+"github:lierdakil/pandoc-crossref" = "latest"
+
+[tasks."update:pandoc"]
+description = "Download the latest pandoc filters and citation style into vendor/pandoc/, the data directory that every conversion passes; a task of this name in mise.toml adds files"
+run = "scripts/update/pandoc"
+
+[tasks."fmt:bib"]
+# bibtex-tidy takes one file, before its options.
+run = "scripts/ls-files '*.bib' | xargs -0 -r -I{} bibtex-tidy {} --modify --quiet"

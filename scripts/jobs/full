@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# The job of scripts/test that renders the template with every option: the files that the hooks and the tools leave out, the pre-commit hook on the staged files, the lint scripts, check/template, the releases, and the toolchains of Python and Rust that this machine has.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+render full --data 'languages=["cpp", "python", "rust"]' \
+  --data web=true --data pandoc=true
+setup full
+check full .config/mise/conf.d/{biome,cpp,pandoc,python,rust,web}.toml .config/{biome.base.jsonc,nextest.toml,pandoc.base.yaml} \
+  .config/stylelint/{stylelint,rules/{focus-outline,nested-media,reduced-motion,state-class}}.mjs .browserslistrc stylelint.config.mjs docs/style/web.md \
+  Cargo.toml CMakeLists.txt CMakePresets.json .clang-tidy pyproject.toml uv.lock src/main.rs src/main.cpp \
+  src/main.test.cpp src/demo_app/__init__.py src/demo_app/test_demo_app.py docs/style/writing.md \
+  pandoc.yaml scripts/check/version scripts/fmt/rust scripts/update/pandoc \
+  scripts/version/{cmake,python,rust}
+grep -qF "Copyright (c) $(date +%Y) test <test@example.com>" "$tmp/full/LICENSE.txt" ||
+  fail "full: LICENSE.txt does not name the year and the holder, user.name <user.email> of Git"
+# license.author of Git names a holder other than the author of the commits, with & and the brackets of an email as they are, in the placeholders of Apache, which differ from those of MIT.
+mkdir "$tmp/holder"
+(
+  cd "$tmp/holder" &&
+    GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_2=license.author GIT_CONFIG_VALUE_2='A & B <ab@example.com>' \
+      bash "$src/starters/license" apache-2.0 2>/dev/null &&
+    grep -qF "Copyright $(date +%Y) A & B <ab@example.com>" LICENSE.txt
+) || fail "full: LICENSE.txt does not name license.author of Git in the placeholders of Apache"
+[[ ! -e $tmp/full/.config/mise/conf.d/dioxus.toml && ! -e $tmp/full/scripts/deploy && ! -e $tmp/full/scripts/rust-cross ]] ||
+  fail "full: dioxus.toml, scripts/deploy, and scripts/rust-cross should not exist, without deploy"
+
+# A project that the template is applied to keeps the manifests and the license that it has, and the starters skip them, without their tools or the network.
+(
+  cd "$tmp/full" &&
+    bash "$src/starters/cmake" demo_app 2>/dev/null &&
+    bash "$src/starters/python" demo-app 2>/dev/null &&
+    bash "$src/starters/rust" demo-app web 2>/dev/null &&
+    bash "$src/starters/license" mit 2>/dev/null &&
+    [[ -z $(git status --porcelain) ]]
+) || fail "full: a starter changes or fails on a project that has its file"
+
+# The files of archives/ and vendor/ are not the project's own, so no task lists them; nor a FIFO or a device in place of a file, which tar cannot always create, and a linter would wait on.
+(
+  cd "$tmp/full" &&
+    mkdir -p archives vendor/other third &&
+    echo 'third/** linguist-vendored' >.gitattributes &&
+    echo 'Fix the the bug.' | tee archives/README.md vendor/other/README.md third/README.md >/dev/null &&
+    touch vendor/other/Foo.test.js &&
+    rm README.md &&
+    mkfifo README.md &&
+    [[ -n $(scripts/ls-files | tr '\0' '\n') && -z $(scripts/ls-files archives vendor third README.md | tr '\0' '\n') ]] &&
+    scripts/lint/test-names &&
+    rm -r archives vendor third README.md .gitattributes &&
+    git checkout -q -- README.md
+) || fail "full: scripts/ls-files lists the files of archives/ or vendor/, or a FIFO"
+
+# A link to a directory is not a file of the list, so the hook, which hashes each file when it checks every one, passes with it.
+(
+  cd "$tmp/full" &&
+    mkdir -p linked &&
+    ln -s linked linked-dir &&
+    echo '# A note.' >>.taplo.toml &&
+    git add linked-dir .taplo.toml &&
+    ! grep -qx linked-dir < <(scripts/ls-files | tr '\0' '\n') &&
+    scripts/hooks/pre-commit 2>/dev/null &&
+    git reset -q --hard &&
+    rmdir linked
+) || fail "full: a link to a directory fails the pre-commit hook"
+
+# The pre-commit hook checks only the staged files, so a file outside the commit cannot fail it (even when editing README.md), unless the commit changes a configuration, when it checks every file.
+(
+  cd "$tmp/full" &&
+    echo 'Fix the the bug.' >docs/unstaged.md &&
+    echo '- A note.' >>docs/style/writing.md &&
+    git add docs/style/writing.md &&
+    scripts/hooks/pre-commit 2>/dev/null &&
+    printf '\n- A note.\n' >>CONTRIBUTING.md &&
+    git add CONTRIBUTING.md &&
+    scripts/hooks/pre-commit 2>/dev/null &&
+    echo '# A note.' >>.taplo.toml &&
+    git add .taplo.toml &&
+    ! scripts/hooks/pre-commit 2>/dev/null &&
+    git reset -q --hard &&
+    git rm -q .shellcheckrc &&
+    ! scripts/hooks/pre-commit 2>/dev/null &&
+    rm docs/unstaged.md &&
+    git reset -q --hard
+) || fail "full: the pre-commit hook checks a file outside the commit, or not every file when a configuration changes"
+
+# The formatter of Rust, which takes packages, changes no file outside the commit, and still checks those in it.
+if cargo fmt --version >/dev/null 2>&1; then
+  (
+    cd "$tmp/full" &&
+      printf '\nmod other;\n' >>src/main.rs &&
+      printf 'fn  other(){}\n' >src/other.rs &&
+      cp src/other.rs "$tmp/other.rs" &&
+      git add src/main.rs &&
+      LS_FILES=staged scripts/fmt/rust &&
+      cmp -s src/other.rs "$tmp/other.rs" &&
+      git add src/other.rs &&
+      LS_FILES=staged scripts/fmt/rust &&
+      ! cmp -s src/other.rs "$tmp/other.rs" &&
+      printf 'fn  broken({\n' >src/other.rs &&
+      ! LS_FILES=staged scripts/fmt/rust 2>/dev/null &&
+      git reset -q -- src/other.rs &&
+      printf '\nfn  ugly(){}\n' >>src/main.rs &&
+      LS_FILES=staged scripts/fmt/rust &&
+      grep -qx 'fn ugly() {}' src/main.rs &&
+      grep -qx 'fn  broken({' src/other.rs &&
+      git reset -q &&
+      rm src/other.rs &&
+      git checkout -q -- src/main.rs
+  ) || fail "full: fmt/rust formats a file outside the commit, fails for its syntax error, or does neither for one in it"
+fi
+
+# A link to a file that does not exist fails, and one inside code is not a link.
+(
+  cd "$tmp/full" &&
+    printf '[a](missing.md)\n' >docs/broken.md &&
+    ! scripts/lint/links docs/broken.md 2>/dev/null &&
+    printf "\`[a](missing.md)\`\n" >docs/broken.md &&
+    scripts/lint/links docs/broken.md &&
+    rm docs/broken.md
+) || fail "full: lint/links takes a missing file, or a link inside code"
+
+# lint/docs checks README.md (Standard Readme layout, short description limits, required Table of Contents and link coverage, section order) and CONTRIBUTING.md (required Ways to Contribute and Development, optional Architecture and Table of Contents, section order), with no front matter.
+(
+  cd "$tmp/full" &&
+    mkdir "$tmp/docs" &&
+    printf '# Demo\n\nShort summary.\n\n## Table of Contents\n\n- [Demo](#demo)\n  - [Table of Contents](#table-of-contents)\n  - [Background](#background)\n  - [Install](#install)\n  - [Usage](#usage)\n  - [Extra](#extra)\n  - [Contributing](#contributing)\n  - [License](#license)\n\n## Background\n\nWhy it exists.\n\n## Install\n\nRun it.\n\n## Usage\n\nUse it.\n\n## Extra\n\nDetails.\n\n## Contributing\n\nOpen an issue.\n\n## License\n\nMIT\n' >"$tmp/docs/README.md" &&
+    scripts/lint/docs "$tmp/docs" &&
+    printf '# Demo\n\nShort summary.\n\n## Table of Contents\n\n- [Demo](#demo)\n  - [Table of Contents](#table-of-contents)\n  - [install](#install)\n  - [Usage](#usage)\n  - [Contributing](#contributing)\n  - [License](#license)\n\n## install\n\nRun.\n\n## Usage\n\nUse.\n\n## Contributing\n\nOpen.\n\n## License\n\nMIT\n' >"$tmp/docs/README.md" &&
+    ! scripts/lint/docs "$tmp/docs" 2>/dev/null &&
+    printf -- '---\ntitle: Demo\n---\n\n# Demo\n\nShort summary.\n\n## Table of Contents\n\n- [Demo](#demo)\n  - [Table of Contents](#table-of-contents)\n  - [Install](#install)\n  - [Usage](#usage)\n  - [Contributing](#contributing)\n  - [License](#license)\n\n## Install\n\nRun.\n\n## Usage\n\nUse.\n\n## Contributing\n\nOpen.\n\n## License\n\nMIT\n' >"$tmp/docs/README.md" &&
+    ! scripts/lint/docs "$tmp/docs" 2>/dev/null &&
+    printf '# Demo\n\n> Quoted summary.\n\n## Table of Contents\n\n- [Demo](#demo)\n  - [Table of Contents](#table-of-contents)\n  - [Install](#install)\n  - [Usage](#usage)\n  - [Contributing](#contributing)\n  - [License](#license)\n\n## Install\n\nRun.\n\n## Usage\n\nUse.\n\n## Contributing\n\nOpen.\n\n## License\n\nMIT\n' >"$tmp/docs/README.md" &&
+    ! scripts/lint/docs "$tmp/docs" 2>/dev/null &&
+    printf '# Demo\n\n%0120d\n\n## Table of Contents\n\n- [Demo](#demo)\n  - [Table of Contents](#table-of-contents)\n  - [Install](#install)\n  - [Usage](#usage)\n  - [Contributing](#contributing)\n  - [License](#license)\n\n## Install\n\nRun.\n\n## Usage\n\nUse.\n\n## Contributing\n\nOpen.\n\n## License\n\nMIT\n' 0 >"$tmp/docs/README.md" &&
+    ! scripts/lint/docs "$tmp/docs" 2>/dev/null &&
+    printf '# Demo\n\nShort summary.\n\n## Install\n\nRun.\n\n## Usage\n\nUse.\n\n## Contributing\n\nOpen.\n\n## License\n\nMIT\n' >"$tmp/docs/README.md" &&
+    ! scripts/lint/docs "$tmp/docs" 2>/dev/null &&
+    printf '# Demo\n\nShort summary.\n\n## Table of Contents\n\n- [Demo](#demo)\n  - [Table of Contents](#table-of-contents)\n  - [Install](#install)\n  - [Usage](#usage)\n  - [Contributing](#contributing)\n\n## Install\n\nRun.\n\n## Usage\n\nUse.\n\n## Contributing\n\nOpen.\n\n## License\n\nMIT\n' >"$tmp/docs/README.md" &&
+    ! scripts/lint/docs "$tmp/docs" 2>/dev/null &&
+    printf '# Demo\n\nShort summary.\n\n## Table of Contents\n\n- [Demo](#demo)\n  - [Table of Contents](#table-of-contents)\n  - [Usage](#usage)\n  - [Install](#install)\n  - [Contributing](#contributing)\n  - [License](#license)\n\n## Usage\n\nUse.\n\n## Install\n\nRun.\n\n## Contributing\n\nOpen.\n\n## License\n\nMIT\n' >"$tmp/docs/README.md" &&
+    ! scripts/lint/docs "$tmp/docs" 2>/dev/null &&
+    rm "$tmp/docs/README.md" &&
+    printf '# Contributing\n\n## Ways to Contribute\n\nOpen an issue first.\n\n## Architecture\n\nOne binary.\n\n## Development\n\nRun tests.\n\n## Extra\n\nNotes.\n' >"$tmp/docs/CONTRIBUTING.md" &&
+    scripts/lint/docs "$tmp/docs" &&
+    printf '# Contributing\n\n## Table of Contents\n\n- [Contributing](#contributing)\n  - [Table of Contents](#table-of-contents)\n  - [Ways to Contribute](#ways-to-contribute)\n  - [Development](#development)\n\n## Ways to Contribute\n\nOpen an issue first.\n\n## Development\n\nRun tests.\n' >"$tmp/docs/CONTRIBUTING.md" &&
+    scripts/lint/docs "$tmp/docs" &&
+    printf '# Contributing\n\n## Architecture\n\nOne binary.\n\n## Development\n\nRun tests.\n' >"$tmp/docs/CONTRIBUTING.md" &&
+    ! scripts/lint/docs "$tmp/docs" 2>/dev/null &&
+    printf '# Contributing\n\n## Ways to Contribute\n\n<!-- only a comment -->\n\n## Development\n\nRun tests.\n' >"$tmp/docs/CONTRIBUTING.md" &&
+    ! scripts/lint/docs "$tmp/docs" 2>/dev/null &&
+    printf '# Contributing\n\n## Development\n\nRun tests.\n\n## Ways to Contribute\n\nOpen an issue first.\n' >"$tmp/docs/CONTRIBUTING.md" &&
+    ! scripts/lint/docs "$tmp/docs" 2>/dev/null &&
+    printf '# Contributing\n\n## Ways to Contribute\n\nOpen an issue first.\n\n## Extra\n\nNotes.\n\n## Development\n\nRun tests.\n' >"$tmp/docs/CONTRIBUTING.md" &&
+    ! scripts/lint/docs "$tmp/docs" 2>/dev/null &&
+    printf '# Contributing\n\n## Table of Contents\n\n- [Contributing](#contributing)\n  - [Ways to Contribute](#ways-to-contribute)\n  - [Development](#development)\n\n## Ways to Contribute\n\nOpen an issue first.\n\n## Development\n\nRun tests.\n' >"$tmp/docs/CONTRIBUTING.md" &&
+    ! scripts/lint/docs "$tmp/docs" 2>/dev/null &&
+    rm -r "$tmp/docs"
+) || fail "full: lint/docs accepts an invalid document or rejects a valid one"
+
+# Each layout of docs/style/, with text for its comments and the links that its table of contents asks for, passes lint/docs, so that the two agree.
+(
+  cd "$tmp/full" &&
+    mkdir "$tmp/layout" &&
+    for name in README CONTRIBUTING; do
+      layout=docs/style/${name,,}.template.md
+      links=$(sed -n 's/^##\{0,1\} //p' "$layout" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9 _\n-' | tr ' ' '-' | sed 's/.*/- [&](#&)/')
+      # The two comments above the title are about the layout itself.
+      awk -v links="$links" 'NR <= 2 { next } /^<!--/ { print (toc ? links : "Text."); toc = 0; next } /^## / { toc = /Table of Contents/ } { print }' "$layout" >"$tmp/layout/$name.md" || exit 1
+    done &&
+    scripts/lint/docs "$tmp/layout"
+) || fail "full: a layout of docs/style/ does not pass lint/docs"
+
+# Vale checks files with an extension and respects project sections appended below the managed region of .vale.ini, and lint:vale installs the words of the project on every run, so that a word added or removed counts at once.
+(
+  cd "$tmp/full" &&
+    echo 'Fix the the bug.' >docs/ignored.md &&
+    ! mise run --quiet lint:vale >/dev/null 2>&1 &&
+    printf '\n[docs/ignored.md]\nBasedOnStyles = NONE\n' >>.vale.ini &&
+    mise run --quiet lint:vale >/dev/null 2>&1 &&
+    scripts/check/template &&
+    rm docs/ignored.md &&
+    git checkout -q -- .vale.ini &&
+    echo 'The zzqx works.' >docs/words.md &&
+    ! mise run --quiet lint:vale >/dev/null 2>&1 &&
+    echo 'zzqx' >>.config/vale/accept.txt &&
+    mise run --quiet lint:vale >/dev/null 2>&1 &&
+    scripts/check/template &&
+    git checkout -q -- .config/vale &&
+    ! mise run --quiet lint:vale >/dev/null 2>&1 &&
+    rm docs/words.md
+) || fail "full: lint:vale does not apply .vale.ini overrides below the managed region, or the words of the project as they are now, without init"
+
+# A file past the limit of lines fails, unless .gitattributes marks it cohesive, and a lock file counts for nothing. A directory past the limit of files fails too.
+(
+  cd "$tmp/full" &&
+    seq 501 >docs/long.txt &&
+    ! scripts/lint/size 2>/dev/null &&
+    echo 'docs/long.txt cohesive' >.gitattributes &&
+    scripts/lint/size 2>/dev/null &&
+    rm .gitattributes &&
+    mv docs/long.txt long.lock &&
+    scripts/lint/size 2>/dev/null &&
+    rm long.lock &&
+    mkdir docs/many &&
+    touch docs/many/{01..30}.txt &&
+    scripts/lint/size 2>/dev/null &&
+    touch docs/many/31.txt &&
+    ! scripts/lint/size 2>/dev/null &&
+    rm -r docs/many
+) || fail "full: lint/size takes a long file, a cohesive unit, a lock file, or a full directory wrongly"
+
+# A test type outside the list fails, as does a name that is not in kebab-case.
+(
+  cd "$tmp/full" &&
+    touch src/lang.test.mjs src/lang.integration.test.mjs &&
+    scripts/lint/test-names &&
+    touch src/lang.unit-ish.test.mjs &&
+    ! scripts/lint/test-names 2>/dev/null &&
+    scripts/lint/test-names -t unit-ish &&
+    rm src/lang.unit-ish.test.mjs &&
+    touch src/Lang.test.mjs &&
+    ! scripts/lint/test-names 2>/dev/null &&
+    rm src/lang.test.mjs src/lang.integration.test.mjs src/Lang.test.mjs
+) || fail "full: lint/test-names accepts a wrong name or rejects a right one"
+
+# The project owns its starters and root configs, may add lines outside the managed regions (such as to a table of .rumdl.toml, words to the vocabulary of Vale, or another name for it), and may neither edit nor delete the template's files or regions; check/template reads the commit of the answers quoted too, as YAML writes one that is all digits.
+(
+  cd "$tmp/full" &&
+    echo '# Notes.' >>README.md &&
+    echo 'members = []' >>Cargo.toml &&
+    echo '# Local setting.' >>.rumdl.toml &&
+    printf '\nlocal.tmp\n' >>.gitignore &&
+    sed -i -E "s/^_commit: ([^'\"].*)\$/_commit: '\1'/" .copier-answers.yml &&
+    scripts/check/template &&
+    sed -i 's/logs\//logs2\//' .gitignore &&
+    ! scripts/check/template 2>/dev/null &&
+    git checkout -q -- .gitignore &&
+    sed -i '/^# endregion$/d' .gitignore &&
+    ! scripts/check/template 2>/dev/null &&
+    git checkout -q -- . &&
+    echo '- A local rule.' >>docs/style/general.md &&
+    ! scripts/check/template 2>/dev/null &&
+    git checkout -q -- . &&
+    rm CONTRIBUTING.md &&
+    ! scripts/check/template 2>/dev/null &&
+    git checkout -q -- . &&
+    sed -i '/endregion/d' README.md &&
+    ! scripts/check/template 2>/dev/null &&
+    git checkout -q -- . &&
+    echo 'zzqx' >>.config/vale/accept.txt &&
+    sed -i 's/^Vocab = .*/Vocab = other/' .vale.ini &&
+    sed -i '/^reflow = true$/{n;n;a\
+code-blocks = false
+}' .rumdl.toml &&
+    sed -i '/^\[global\]$/,/^# endregion$/{/^# endregion$/a\
+disable = ["MD033"]
+}' .rumdl.toml &&
+    scripts/check/template &&
+    mise run --quiet lint:toml >/dev/null 2>&1 &&
+    mise run --quiet lint:md >/dev/null 2>&1 &&
+    git checkout -q -- . &&
+    rm docs/style/general.md &&
+    ! scripts/check/template 2>/dev/null &&
+    git checkout -q -- .
+) || fail "full: check/template does not enforce owned, region-managed, and managed files"
+
+# The first release tags the initial commit; the next sets every manifest before its tag. A release refuses a file not yet added, and runs ci first and stops when it fails; here a stand-in for mise records the run of ci, which needs the network for the build of the documents, and passes on every other command, such as those of the hooks.
+mkdir "$tmp/bin"
+cat >"$tmp/bin/mise" <<EOF
+#!/usr/bin/env bash
+if [[ \$* == "run ci" ]]; then echo ci >>"$tmp/ci.log"; exit "\${CI_STATUS:-0}"; fi
+exec "$(command -v mise)" "\$@"
+EOF
+chmod +x "$tmp/bin/mise"
+(
+  cd "$tmp/full" &&
+    export PATH=$tmp/bin:$PATH &&
+    scripts/check/version &&
+    touch untracked.md &&
+    ! scripts/release 2>/dev/null &&
+    rm untracked.md &&
+    ! CI_STATUS=1 scripts/release 2>/dev/null &&
+    [[ -z $(git tag) ]] &&
+    scripts/release 2>/dev/null &&
+    [[ $(git tag) == v0.1.0 ]] &&
+    printf '\n- A note.\n' >>CONTRIBUTING.md &&
+    git commit -qam 'feat: add a note' &&
+    scripts/release 2>/dev/null &&
+    [[ $(git describe --tags) == v0.2.0 ]] &&
+    [[ $(scripts/version/rust) == 0.2.0 && $(scripts/version/python) == 0.2.0 && $(scripts/version/cmake) == 0.2.0 ]] &&
+    scripts/check/version &&
+    [[ -z $(git status --porcelain --untracked-files=no) && $(wc -l <"$tmp/ci.log") == 3 ]]
+) || fail "full: the releases do not run ci, or do not set and tag the versions"
+log I "full releases v0.1.0 and v0.2.0"
+
+# The toolchains of the languages, where this machine has them.
+cd "$tmp/full"
+if command -v uv >/dev/null; then
+  {
+    mkdir -p vendor &&
+      printf 'def test_vendor():\n    assert False\n' >vendor/test_vendor.py &&
+      uv run --offline --quiet pytest --quiet >/dev/null &&
+      rm -r vendor
+  } || fail "full: the Python starter fails its tests, or pytest runs those of vendor/"
+  log I "full passes pytest"
+fi
+if command -v cargo >/dev/null; then
+  { cargo build --offline --quiet && cargo clippy --offline --quiet --all-targets -- --deny warnings; } ||
+    fail "full: the Rust starter does not build"
+  if command -v cargo-nextest >/dev/null; then
+    cargo nextest run --offline --workspace --no-tests=warn 2>/dev/null || fail "full: nextest fails on the Rust starter"
+  fi
+  if grep -q '^llvm-tools' < <(rustup component list --installed 2>/dev/null); then
+    # The starter has no test, so ci warns of its coverage without failing, until mise.toml raises the floor.
+    { CARGO_NET_OFFLINE=true mise run --quiet coverage >"$tmp/coverage.log" 2>&1 && grep -q ' W coverage:rust: ' "$tmp/coverage.log"; } || {
+      cat "$tmp/coverage.log"
+      fail "full: coverage does not warn of a crate without tests, or fails"
+    }
+    cp mise.toml "$tmp/mise.toml"
+    printf '\n[vars]\ncoverage_floor = 1\n' >>mise.toml
+    { ! CARGO_NET_OFFLINE=true mise run --quiet coverage >"$tmp/coverage.log" 2>&1 && grep -q ' E coverage:rust: ' "$tmp/coverage.log"; } || {
+      cat "$tmp/coverage.log"
+      fail "full: coverage passes below the floor of mise.toml"
+    }
+    cp "$tmp/mise.toml" mise.toml
+    log I "full warns of low coverage, and fails below the floor"
+  fi
+  log I "full builds with cargo"
+fi

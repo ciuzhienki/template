@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Prints the version of the Python project, in [project] of pyproject.toml, or sets it and uv.lock to the given one.
+#
+# usage: python [<version>]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" version/python "$2"; }
+# This script, found before any cd, whose header usage prints.
+SELF=$(cd "$(dirname "$0")" && pwd)/${0##*/}
+cd "$ROOT"
+
+fail() {
+  log E "$1"
+  exit 1
+}
+# Prints the header's lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$SELF" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+# Read without uv, which would lock the dependencies first.
+current() {
+  awk '/^\[/ { table = $0; sub(/[[:space:]]*(#.*)?$/, "", table) } table == "[project]" && /^version *= *"/ {
+    sub(/^version *= *"/, ""); sub(/".*/, ""); print; exit }' pyproject.toml
+}
+
+(($# <= 1)) || usage
+[[ -f pyproject.toml ]] || fail "pyproject.toml is missing"
+[[ -n $(current) ]] || fail "pyproject.toml has no version in [project]"
+if ((! $#)); then
+  current
+  exit
+fi
+uv version --offline --no-sync --quiet "$1"
+[[ $(current) == "$1" ]] || fail "pyproject.toml still has version $(current)"

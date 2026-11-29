@@ -1,0 +1,29 @@
+<!-- region TEMPLATE MANAGED -->
+<!-- endregion -->
+
+{% if project_name | lower == project_slug %}
+{% set title = project_name %}
+{% set title_slug = project_slug %}
+{% else %}
+{% set title = project_name ~ " *(`" ~ project_slug ~ "`)*" %}
+{% set title_slug = (project_name | trim ~ " " ~ project_slug) | lower | regex_replace("[^a-z0-9 _-]", "") | replace(" ", "-") %}
+{% endif %}
+{% set spdx = {
+  "mit": "MIT",
+  "apache-2.0": "Apache-2.0",
+  "bsd-2-clause": "BSD-2-Clause",
+  "bsd-3-clause": "BSD-3-Clause",
+  "bsl-1.0": "BSL-1.0",
+  "cc0-1.0": "CC0-1.0",
+  "epl-2.0": "EPL-2.0",
+  "gpl-2.0": "GPL-2.0",
+  "gpl-3.0": "GPL-3.0",
+  "lgpl-2.1": "LGPL-2.1",
+  "lgpl-3.0": "LGPL-3.0",
+  "agpl-3.0": "AGPL-3.0",
+  "mpl-2.0": "MPL-2.0",
+  "unlicense": "Unlicense",
+} %}
+{% with filled = true %}
+{% include "template/docs/style/readme.template.md.jinja" %}
+{% endwith %}

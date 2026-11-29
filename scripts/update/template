@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Syncs the template repository's own region-managed files, .config/mise/conf.d/ modules, and layouts of documents with the current working tree of template/, preserving the project's lines outside the managed regions and pointing template scripts to template/scripts/. With --check, fails if any synced file differs without writing.
+#
+# usage: update/template [--check]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+LOG=$ROOT/template/scripts/log
+log() { "$LOG" "$1" update/template "$2"; }
+# Prints the lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+check=0
+case ${1:-} in
+"") ;;
+--check) check=1 ;;
+*) usage ;;
+esac
+(($# <= 1)) || usage
+
+cd "$ROOT"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+export GIT_AUTHOR_NAME=sync GIT_AUTHOR_EMAIL=sync@example.com
+export GIT_COMMITTER_NAME=sync GIT_COMMITTER_EMAIL=sync@example.com
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export COPIER_SETTINGS_PATH=$tmp/copier-settings.yml
+echo '{}' >"$COPIER_SETTINGS_PATH"
+
+src=$tmp/src
+mkdir "$src"
+template/scripts/ls-files | tar --null -T - -cf - | tar -xf - -C "$src"
+git -C "$src" init -q -b main
+git -C "$src" add -A
+git -C "$src" commit -qm 'chore: snapshot'
+
+rendered=$tmp/rendered
+copier copy --trust --defaults --skip-tasks --quiet --data web=true "$src" "$rendered"
+
+# Rewrites `scripts/<path>` to `template/scripts/<path>` when `<path>` lives only in template/scripts/.
+rewrite_scripts() {
+  local in=$1 out=$2
+  cp "$in" "$out"
+  while IFS= read -r -d '' entry; do
+    name=${entry#"$rendered"/scripts/}
+    [[ ! -e scripts/$name ]] || continue
+    sed -i -E "s#(^|[^/])scripts/$name([^a-zA-Z0-9_/-]|/|\$)#\1template/scripts/$name\2#g" "$out"
+  done < <(find "$rendered/scripts" -mindepth 1 \( -type f -o -name hooks \) -print0)
+}
+
+status=0
+START='^[[:space:]]*# region TEMPLATE MANAGED$'
+END='^[[:space:]]*# endregion$'
+regions() { awk -v start="$START" -v end="$END" '$0 ~ start { p = 1 } p; $0 ~ end { p = 0 }' "$1"; }
+opening() { awk -v end="$END" '{ print } $0 ~ end { exit }' "$1"; }
+# Prints the repository's file $2 with its i-th region replaced by the i-th region of the rendered file $1.
+merge() {
+  awk -v start="$START" -v end="$END" '
+    NR == FNR { if ($0 ~ start) { n++; p = 1 } if (p) region[n] = region[n] $0 "\n"; if ($0 ~ end) p = 0; next }
+    $0 ~ start { printf "%s", region[++i]; skip = 1 }
+    !skip { print }
+    skip && $0 ~ end { skip = 0 }
+  ' "$1" "$2"
+}
+
+while IFS= read -r -d '' path; do
+  file=${path#"$rendered"/}
+  # web=true renders biome and the node_modules/ of .gitignore for the repository, which has no web frontend for these. It runs the scripts of template/scripts/ rather than copies of them.
+  [[ $file != .browserslistrc && $file != .config/mise/conf.d/web.toml && $file != scripts/* ]] || continue
+  # A managed region opens the file, after a shebang if it has one.
+  first=$(sed -n '1{/^#!/d;p};2p' "$path" | head -n 1)
+
+  if [[ $first == '# region TEMPLATE MANAGED' ]]; then
+    if [[ -f $file && $(opening "$file") == "$(opening "$path")" && $(regions "$file") == "$(regions "$path")" ]]; then
+      continue
+    fi
+    if ((check)); then
+      log E "$file differs in its managed regions from template/ (hint: run mise run update:template)"
+      status=1
+      continue
+    fi
+    # A symlink points into template/, which this script must not write.
+    if [[ -L $file ]]; then
+      log E "$file is a symlink that differs from template/ (hint: point it at the file of template/ that renders to it)"
+      status=1
+      continue
+    fi
+    out=$tmp/out
+    if [[ ! -f $file ]]; then
+      mkdir -p "$(dirname "$file")"
+      cp "$path" "$out"
+    elif ! grep -qE "$START" "$file"; then
+      # A file without a region yet keeps all of its lines below the template's.
+      cat "$path" "$file" >"$out"
+    elif (($(grep -cE "$START" "$file") == $(grep -cE "$START" "$path"))); then
+      merge "$path" "$file" >"$out"
+    else
+      log E "$file has another number of managed regions than template/ (hint: add or remove them by hand, then run it again)"
+      status=1
+      continue
+    fi
+    cp "$out" "$file"
+    log I "updated $file"
+  elif [[ $file == .config/mise/conf.d/* || $file == docs/style/*.template.md ]]; then
+    out=$tmp/out
+    rewrite_scripts "$path" "$out"
+    if ((check)); then
+      if [[ ! -f $file ]] || ! cmp -s "$file" "$out"; then
+        log E "$file differs from template/ (hint: run mise run update:template)"
+        status=1
+      fi
+    elif [[ ! -f $file ]] || ! cmp -s "$file" "$out"; then
+      mkdir -p "$(dirname "$file")"
+      cp "$out" "$file"
+      log I "updated $file"
+    fi
+  fi
+done < <(find "$rendered" -type f -print0)
+exit "$status"

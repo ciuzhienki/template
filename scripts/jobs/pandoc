@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# The job of scripts/test that renders pandoc alone, a module with a build only.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+render pandoc --data pandoc=true
+setup pandoc
+check pandoc .config/mise/conf.d/{biome,pandoc}.toml .config/{biome.base.jsonc,pandoc.base.yaml} biome.jsonc docs/style/writing.md pandoc.yaml scripts/update/pandoc
+[[ ! -e $tmp/pandoc/scripts/version ]] ||
+  fail "pandoc: scripts/version should not exist"
+# build and coverage have no task of their own here, yet run, and check:version has no manifest to check.
+(cd "$tmp/pandoc" && mise run --quiet build && mise run --quiet coverage && mise run --quiet check:version) ||
+  fail "pandoc: build, coverage, or check:version fails in a project without a task or a manifest for it"
+# The project adds settings and defaults files to pandoc.yaml outside its managed regions.
+# shellcheck disable=SC2016 # pandoc expands ${.}, not the shell.
+(
+  cd "$tmp/pandoc" &&
+    printf '  - ${.}/extra.yaml\nstandalone: true\n' >>pandoc.yaml &&
+    scripts/check/template &&
+    sed -i 's/pandoc\.base\.yaml/other.yaml/' pandoc.yaml &&
+    ! scripts/check/template 2>/dev/null &&
+    git checkout -q -- pandoc.yaml
+) || fail "pandoc: check/template does not allow additions to pandoc.yaml, or allows a change to its region"
+# pandoc.yaml converts from another directory, with its filters in order and without a warning: an include, a numbered figure, and a citation.
+if command -v pandoc-crossref >/dev/null; then
+  (
+    cd "$tmp/pandoc" &&
+      scripts/update/pandoc 2>/dev/null &&
+      mkdir -p docs/part &&
+      cd docs/part &&
+      printf '@book{knuth-1984,title={The TeXbook},author={Knuth, D.},year={1984},publisher={A}}\n' >refs.bib &&
+      echo 'Included text.' >inc.md &&
+      cat >doc.md <<'EOF' &&
+![A figure](x.png){#fig:a}
+
+As @fig:a shows, and @knuth-1984 says.
+
+```{.include}
+inc.md
+```
+EOF
+      pandoc --defaults ../../pandoc.yaml --bibliography refs.bib --to html doc.md >"$tmp/doc.html" &&
+      grep -q 'Included text' "$tmp/doc.html" &&
+      grep -q 'Figure 1: A figure' "$tmp/doc.html" &&
+      grep -q 'href="#ref-knuth-1984"' "$tmp/doc.html"
+  ) || fail "pandoc: pandoc.yaml does not convert a document with an include, a figure, and a citation"
+  log I "pandoc converts with pandoc.yaml"
+fi

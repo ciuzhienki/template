@@ -1,0 +1,31 @@
+# TEMPLATE MANAGED
+[env]
+CMAKE_C_COMPILER_LAUNCHER = "sccache"
+CMAKE_CXX_COMPILER_LAUNCHER = "sccache"
+
+[tools]
+"github:cmakefmt/cmakefmt" = "latest"
+"pipx:clang-format" = "latest"
+"pipx:clang-tidy" = "latest"
+sccache = "latest"
+
+[tasks."configure:cmake"]
+run = "cmake --preset dev"
+
+[tasks."fmt:cpp"]
+run = "scripts/ls-files '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hh' '*.hpp' '*.hxx' | xargs -0 -r clang-format -i"
+
+[tasks."fmt:cmake"]
+run = "scripts/ls-files '*CMakeLists.txt' '*.cmake' | xargs -0 -r cmakefmt --in-place --quiet"
+
+[tasks."check:cpp"]
+depends = ["configure:cmake"]
+run = "scripts/ls-files '*.c' '*.cc' '*.cpp' '*.cxx' | xargs -0 -r clang-tidy -p build"
+
+[tasks."build:cmake"]
+depends = ["configure:cmake"]
+run = "cmake --build --preset dev"
+
+[tasks."test:cpp"]
+depends = ["build:cmake"]
+run = "ctest --preset dev"

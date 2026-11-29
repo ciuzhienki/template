@@ -1,0 +1,19 @@
+# TEMPLATE MANAGED
+# `uv` manages Python itself, from `.python-version` or `requires-python` of pyproject.toml.
+[tools]
+ruff = "latest"
+uv = "latest"
+
+# The files come from scripts/ls-files, which leaves out vendor/.
+[tasks."fmt:python"]
+run = "scripts/ls-files '*.py' '*.pyi' | xargs -0 -r ruff format"
+
+[tasks."lint:python"]
+run = "scripts/ls-files '*.py' '*.pyi' | xargs -0 -r ruff check"
+
+[tasks."build:python"]
+description = "Build the Python sdist and wheel into dist/"
+run = "uv build"
+
+[tasks."test:python"]
+run = "uv run pytest"

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# The job of scripts/test that renders a web frontend without Dioxus, a module with neither build nor test, in a project that deploys over ssh.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+render site --data web=true --data deploy=true
+setup site
+check site .config/mise/conf.d/{biome,web}.toml .config/biome.base.jsonc .config/stylelint/{stylelint,rules/{focus-outline,nested-media,reduced-motion,state-class}}.mjs \
+  .browserslistrc biome.jsonc stylelint.config.mjs docs/style/web.md .config/mise/conf.d/deploy.toml scripts/deploy/ssh scripts/host-arch
+[[ ! -e $tmp/site/scripts/rust-cross ]] || fail "site: scripts/rust-cross should not exist, without Rust"
+! grep -qw dx "$tmp/site/docs/style/web.md" || fail "site: docs/style/web.md speaks of dx, without Dioxus"
+# deploy:ssh names no source, which the project passes, here through a stand-in for ssh as RSYNC_RSH.
+printf '#!/usr/bin/env bash\nshift\nexec bash -c "$*"\n' >"$tmp/site-shell"
+chmod +x "$tmp/site-shell"
+(
+  cd "$tmp/site" &&
+    export RSYNC_RSH=$tmp/site-shell &&
+    ! mise run --quiet deploy:ssh -- server "$tmp/site-server" >"$tmp/site-deploy.log" 2>&1 &&
+    grep -q 'nothing to ship' "$tmp/site-deploy.log" &&
+    echo one >one.txt &&
+    mise run --quiet deploy:ssh -- -s one.txt server "$tmp/site-server" >/dev/null 2>&1 &&
+    [[ $(ls -A "$tmp/site-server/current/") == one.txt ]] &&
+    rm one.txt
+) || fail "site: deploy:ssh ships without a source that the project names, or not the source that it passes"

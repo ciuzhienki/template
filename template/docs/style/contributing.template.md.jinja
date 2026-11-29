@@ -1,0 +1,80 @@
+{% set guide = not (filled | default(false)) %}
+{% if guide %}
+<!-- TEMPLATE MANAGED -->
+<!-- The layout of CONTRIBUTING.md, which a new project gets without the comments and the optional parts. The headings give the hierarchy, and the comment under each says what it holds. Write CONTRIBUTING.md without these comments, and leave out an optional part that has nothing to say. `lint:docs` checks the order of the sections. -->
+
+{% endif %}
+# Contributing
+
+{% if guide %}
+<!-- A line that points to the guides in `docs/style/`. -->
+
+## Table of Contents
+
+<!-- Optional. A link to the title and to every level-two heading. -->
+{% else %}
+Follow the guides in [`docs/style/`](docs/style/).
+{% endif %}
+
+## Ways to Contribute
+
+{% if guide %}
+<!-- A few plain sentences on what the project accepts and what it does not, each with its reason, and on the balance that a change has to strike, such as between automation and ease of maintenance. Skip generic advice on Git or bug reports. -->
+{% else %}
+Pull requests that improve what the project already does are welcome. Open an issue before widening its scope, since each addition has to be maintained.
+{% endif %}
+
+## Architecture
+
+{% if guide %}
+<!-- Optional. One typical operation traced across the main parts, and why they are split, with a diagram if that makes the flow clearer. Do not repeat the README. Move it to `ARCHITECTURE.md` only if the document outgrows one sitting. -->
+{% else %}
+Describe how the main parts work together.
+{% endif %}
+
+### Decisions
+
+{% if guide %}
+<!-- Optional. The few choices that a newcomer would question, each with its problem, the rejected alternative, and the trade-off. -->
+{% else %}
+Describe the choices that a newcomer would question.
+{% endif %}
+
+### Invariants
+
+{% if guide %}
+<!-- Optional. The rules that a change could break without a test failing, and what breaks. -->
+{% else %}
+List the rules that a change could break unnoticed.
+{% endif %}
+
+### Code Map
+
+{% if guide %}
+<!-- Optional. Where to start reading, and the main entry points by the names of Architecture, without the layout that `general.md` gives. -->
+{% else %}
+Describe where to start reading.
+{% endif %}
+
+## Development
+
+### Setup
+
+{% if guide %}
+<!-- Prerequisites, commands, and security notes beyond those of Install in the README. -->
+{% else %}
+Install [mise](https://mise.jdx.dev), which manages the tools, and activate it in your shell. In each clone, install the tools and enable the Git hooks:
+
+```sh
+mise trust && mise install
+mise run init
+```
+{% endif %}
+
+### Workflow
+
+{% if guide %}
+<!-- One ordinary change from local testing through checks and pull request to release, naming only the steps of this project. -->
+{% else %}
+Describe how a change goes from local testing to a release.
+{% endif %}

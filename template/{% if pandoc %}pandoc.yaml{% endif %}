@@ -1,0 +1,7 @@
+# region TEMPLATE MANAGED
+# Every conversion passes this file with --defaults. Add a setting as a key, such as `from:`, outside the regions, and a defaults file as an item of the list `defaults:`.
+# endregion
+defaults:
+  # region TEMPLATE MANAGED
+  - ${.}/.config/pandoc.base.yaml
+  # endregion

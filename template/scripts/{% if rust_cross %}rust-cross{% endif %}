@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Runs a command, such as dx bundle, with a cargo that builds for another Linux target through cargo-zigbuild, which links with zig and so needs no C toolchain for that target. A cargo call without --target, or for the host or WebAssembly, goes to cargo unchanged, and needs neither cargo-zigbuild nor zig.
+#
+# usage: rust-cross <command> [<argument>...]
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")" && pwd)/log
+log() { "$LOG" "$1" rust-cross "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($#)) || fail "usage: rust-cross <command> [<argument>...]"
+cargo=$(command -v cargo) || fail "cargo not found (hint: install Rust with rustup)"
+host=$(rustc -vV | sed -n 's/^host: //p')
+
+shim=$(mktemp -d)
+trap 'rm -rf "$shim"' EXIT
+# cargo-zigbuild runs cargo too, which CROSS_INNER sends to the real one.
+cat >"$shim/cargo" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+target= previous=
+for arg in "$@"; do
+  case $arg in --target=*) target=${arg#--target=} ;; esac
+  [[ $previous == --target ]] && target=$arg
+  previous=$arg
+done
+if [[ -z ${CROSS_INNER:-} && $target == *-linux-* && $target != "$CROSS_HOST" ]]; then
+  case ${1:-} in
+  build) shift && set -- zigbuild "$@" ;;
+  check | clippy | doc | run | rustc | test) ;;
+  *) exec "$CROSS_CARGO" "$@" ;;
+  esac
+  for tool in cargo-zigbuild zig; do
+    command -v "$tool" >/dev/null || {
+      "$CROSS_LOG" E rust-cross "$tool not found, which $target needs (hint: mise install)"
+      exit 1
+    }
+  done
+  CROSS_INNER=1 exec cargo-zigbuild "$@"
+fi
+exec "$CROSS_CARGO" "$@"
+EOF
+chmod +x "$shim/cargo"
+CROSS_CARGO=$cargo CROSS_HOST=$host CROSS_LOG=$LOG PATH="$shim:$PATH" "$@"

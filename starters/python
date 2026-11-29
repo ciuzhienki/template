@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Creates the Python package of a new project with uv init, which writes the latest Python and build backend that the installed uv supports, then adds pytest and a first test, and the tables that keep Ruff and pytest to the configuration of the project.
+#
+# usage: python <name> [<description>]
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/../template/scripts" && pwd)/log
+log() { "$LOG" "$1" starters/python "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 1 || $# == 2)) || fail "usage: python <name> [<description>]"
+# A project that the template is applied to owns its manifest, as it does the files of _skip_if_exists.
+if [[ -e pyproject.toml ]]; then
+  log W "keeps the pyproject.toml that exists, without pytest, [tool.ruff], or [tool.pytest.ini_options] (hint: add them as starters/python does)"
+  exit 0
+fi
+command -v uv >/dev/null || fail "uv not found (hint: install it from https://docs.astral.sh/uv)"
+args=(--quiet --lib --vcs none --no-readme --name "$1")
+[[ -z ${2:-} ]] || args+=(--description "$2")
+uv init "${args[@]}"
+uv add --quiet --dev pytest
+cat >>pyproject.toml <<'EOF'
+
+# `ruff` and pytest use these tables instead of a configuration above the project or in the home directory; pytest skips an empty `[tool.pytest]`.
+[tool.ruff]
+
+[tool.pytest.ini_options]
+addopts = "--durations=10"
+testpaths = ["src", "tests"]
+EOF
+# The first test, beside the module that uv init writes.
+package=${1//-/_}
+cat >"src/$package/test_$package.py" <<PY
+import $package
+
+
+def test_import() -> None:
+    assert $package.__name__ == "$package"
+PY

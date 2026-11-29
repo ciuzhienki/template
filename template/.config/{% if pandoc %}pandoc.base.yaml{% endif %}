@@ -1,0 +1,15 @@
+# TEMPLATE MANAGED
+data-dir: ${.}/../vendor/pandoc
+fail-if-warnings: true
+
+metadata:
+  include-auto: true
+  link-citations: true
+  linkReferences: true
+# The filters run in this order, before any that a command adds, so a conversion adjusts one through metadata rather than with a filter of its own; for example, `diagram: {engine: {}}` leaves every diagram a code block.
+filters:
+  - include-files.lua
+  - list-table.lua
+  - diagram.lua
+  - pandoc-crossref
+  - citeproc
