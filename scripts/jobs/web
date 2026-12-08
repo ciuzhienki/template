@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# The job of scripts/test that renders a Dioxus web app, with the bundle that deploy:dioxus ships and no server to cross-build.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+render web --data 'languages=["rust"]' --data dioxus=web
+setup web
+check web .config/mise/conf.d/{biome,dioxus,web}.toml .config/biome.base.jsonc .config/stylelint/{stylelint,rules/{focus-outline,nested-media,reduced-motion,state-class}}.mjs biome.jsonc stylelint.config.mjs docs/style/web.md index.html scripts/build/dioxus scripts/check/dioxus scripts/test/a11y scripts/test/a11y.mjs scripts/deploy/dioxus scripts/deploy/ssh scripts/host-arch
+# A build for other browsers than .browserslistrc names starts anew; one for the same browsers keeps its output.
+(
+  cd "$tmp/web" &&
+    mkdir -p target/dx/stale &&
+    env -u CARGO_TARGET_DIR scripts/build/dioxus true 2>/dev/null &&
+    [[ ! -e target/dx/stale && -f target/dx/.browserslistrc ]] &&
+    mkdir target/dx/kept &&
+    env -u CARGO_TARGET_DIR scripts/build/dioxus true 2>/dev/null &&
+    [[ -e target/dx/kept ]]
+) || fail "web: scripts/build/dioxus does not build anew after .browserslistrc changes, or does when it has not"
+rm -rf "$tmp/web/target"
+a11y web probe
+# lint:stylelint checks the rules of docs/style/web.md: each stylesheet that breaks one fails, and one that keeps them all passes.
+stylelint_fails() {
+  printf '%b' "$2" >"$tmp/web/probe.css"
+  ! (cd "$tmp/web" && mise run --quiet lint:stylelint >/dev/null 2>&1) ||
+    fail "web: lint:stylelint passes $1"
+}
+stylelint_fails "a media query outside the rule that it changes" '@media (width < 40rem) {\n\t.a {\n\t\tcolor: red;\n\t}\n}\n'
+stylelint_fails "an outline removed outside :focus-visible" '.a {\n\toutline: none;\n}\n'
+stylelint_fails "a transition that moves content for reduced motion" '.a {\n\ttransition: transform 1s;\n}\n'
+stylelint_fails "a class that names a state of ARIA" '.a.on {\n\tcolor: red;\n}\n'
+# The rule of the template stays when the project names its classes with selector-class-pattern, and goes only when the project turns it off.
+cp "$tmp/web/stylelint.config.mjs" "$tmp/stylelint.config.mjs"
+sed -i 's|^\t\t\.\.\.rules,$|&\n\t\t"selector-class-pattern": "^[a-z-]+$",|' "$tmp/web/stylelint.config.mjs"
+stylelint_fails "a state class in a project with a class pattern" '.active {\n\tcolor: red;\n}\n'
+sed -i 's|"selector-class-pattern": "^\[a-z-\]+$"|"web/state-class": null|' "$tmp/web/stylelint.config.mjs"
+printf '.active {\n\tcolor: red;\n}\n' >"$tmp/web/probe.css"
+(cd "$tmp/web" && mise run --quiet lint:stylelint >/dev/null 2>&1) ||
+  fail "web: a project cannot turn off a rule of the template"
+(cd "$tmp/web" && scripts/check/template) || fail "web: check/template fails on rules that the project adds to stylelint.config.mjs"
+cp "$tmp/stylelint.config.mjs" "$tmp/web/stylelint.config.mjs"
+printf '%b' '.a {\n\ttransition: transform 1s;\n\n\t@media (prefers-reduced-motion: reduce) {\n\t\ttransition: none;\n\t}\n}\n\n.a:focus-visible {\n\toutline: none;\n\tbox-shadow: 0 0 0 2px;\n}\n\n.a[aria-pressed="true"] {\n\tcolor: red;\n}\n\n.active-tab[data-x=".on"] {\n\tcolor: red;\n}\n' >"$tmp/web/probe.css"
+(cd "$tmp/web" && mise run --quiet lint:stylelint >/dev/null 2>&1) ||
+  fail "web: lint:stylelint fails a stylesheet that keeps the rules of docs/style/web.md"
+rm "$tmp/web/probe.css"
+[[ ! -e $tmp/web/scripts/rust-cross && ! -e $tmp/web/.config/mise/conf.d/deploy.toml && ! -e $tmp/web/assets ]] ||
+  fail "web: scripts/rust-cross, deploy.toml, and assets/ should not exist"
+# A Dioxus project may opt out of SSH deployment.
+render web-no-deploy --data 'languages=["rust"]' --data dioxus=web --data deploy=false
+{
+  [[ ! -e $tmp/web-no-deploy/scripts/deploy && ! -e $tmp/web-no-deploy/scripts/host-arch &&
+    ! -e $tmp/web-no-deploy/scripts/rust-cross ]] &&
+    ! grep -q 'deploy:dioxus' "$tmp/web-no-deploy/.config/mise/conf.d/dioxus.toml"
+} || fail "web: deploy=false should omit SSH deploy scripts and task"
+grep -q 'run = "scripts/deploy/dioxus -s release/web/public"' "$tmp/web/.config/mise/conf.d/dioxus.toml" ||
+  fail "web: the bundle is wrong"
+grep -q '^run = "scripts/build/dioxus dx build ' "$tmp/web/.config/mise/conf.d/dioxus.toml" ||
+  fail "web: build:dioxus does not go through scripts/build/dioxus"
+# A project without a manifest keeps the src/main.rs that it has.
+mkdir -p "$tmp/kept/src"
+(
+  cd "$tmp/kept" &&
+    echo 'fn main() {}' >src/main.rs &&
+    bash "$src/starters/rust" demo-app web 2>/dev/null &&
+    [[ $(<src/main.rs) == 'fn main() {}' ]] &&
+    grep -q '^web = ' Cargo.toml
+) || fail "web: the Rust starter replaces a src/main.rs that exists"
+grep -q '^unwrap_used = "deny"$' "$tmp/kept/Cargo.toml" ||
+  fail "web: the Rust starter does not deny the lints of code that panics"
+# biome formats the stylesheets, which check has run it on, but leaves the Markdown to rumdl, whose style can differ, and which runs beside it.
+(
+  cd "$tmp/web" &&
+    printf '* a\n' >list.md &&
+    mise run --quiet fmt:biome >/dev/null 2>&1 &&
+    [[ $(<list.md) == '* a' ]] &&
+    rm list.md
+) || fail "web: biome formats the Markdown"

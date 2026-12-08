@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# The job of scripts/test that renders a fullstack Dioxus app, with its bundle, its features, the version of dx, scripts/rust-cross, which builds its server for another architecture, and deploy/ssh, which ships it. It converts its pages with pandoc and pandoc.yaml.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+render fullstack --data 'languages=["rust"]' --data dioxus=fullstack --data pandoc=true
+setup fullstack
+check fullstack .config/mise/conf.d/{dioxus,pandoc,web}.toml .config/pandoc.base.yaml index.html scripts/build/dioxus scripts/check/dioxus scripts/test/a11y scripts/deploy/dioxus scripts/deploy/ssh scripts/rust-cross \
+  scripts/host-arch scripts/update/pandoc pandoc.yaml docs/style/writing.md
+{
+  grep -q 'run = "scripts/deploy/dioxus -s release/web"' "$tmp/fullstack/.config/mise/conf.d/dioxus.toml" &&
+    grep -q '^server = \["dioxus/server", "dioxus/fullstack"\]' "$tmp/fullstack/Cargo.toml" &&
+    ! grep -q 'build:rust' "$tmp/fullstack/.config/mise/conf.d/rust.toml"
+} || fail "fullstack: the bundle, the features, or the build tasks are wrong"
+if command -v dx >/dev/null; then
+  (cd "$tmp/fullstack" && scripts/check/dioxus) || fail "fullstack: dx and the dioxus crate disagree"
+  log I "fullstack has a dx of the crate's minor version"
+fi
+a11y fullstack
+# The crates of the Dioxus app need the network, so scripts/rust-cross builds a crate without dependencies.
+if command -v cargo-zigbuild >/dev/null && command -v zig >/dev/null &&
+  grep -qx aarch64-unknown-linux-gnu < <(rustup target list --installed 2>/dev/null); then
+  (
+    cargo new --quiet --vcs none "$tmp/hello" &&
+      cd "$tmp/fullstack" &&
+      scripts/rust-cross cargo build --offline --quiet --manifest-path "$tmp/hello/Cargo.toml" \
+        --target aarch64-unknown-linux-gnu 2>/dev/null &&
+      grep -q aarch64 < <(file "$tmp/hello/target/aarch64-unknown-linux-gnu/debug/hello") &&
+      scripts/rust-cross cargo build --offline --quiet --manifest-path "$tmp/hello/Cargo.toml" 2>/dev/null &&
+      grep -q "$(uname -m | tr _ -)" < <(file "$tmp/hello/target/debug/hello")
+  ) || fail "fullstack: scripts/rust-cross does not build for aarch64, or not for the host without a target"
+  log I "fullstack cross-builds for aarch64"
+fi
+# Without cargo-zigbuild and zig, on a PATH of only the commands that it needs otherwise, rust-cross still runs cargo for the host, and refuses only a cross target, by name.
+mkdir "$tmp/bare"
+for tool in bash cargo cat chmod date dirname env mktemp rm rustc sed; do
+  ln -s "$(command -v "$tool")" "$tmp/bare/$tool"
+done
+(
+  cd "$tmp/fullstack" &&
+    PATH=$tmp/bare scripts/rust-cross cargo --version >/dev/null &&
+    ! PATH=$tmp/bare scripts/rust-cross cargo build --target aarch64-unknown-linux-gnu 2>"$tmp/rust-cross.log" &&
+    grep -q 'cargo-zigbuild not found, which aarch64-unknown-linux-gnu needs' "$tmp/rust-cross.log"
+) || fail "fullstack: scripts/rust-cross needs cargo-zigbuild and zig for the host, or does not name them for a cross target"
+
+# deploy/ssh ships each release to a server, here this machine through a stand-in for ssh as RSYNC_RSH, which host-arch asks for its architecture too, keeps as many as -k gives, runs the command after the switch, and rolls back; the deploys follow one another within a second, each with a file of the same size, which must not share a release.
+cat >"$tmp/remote-shell" <<'EOF'
+#!/usr/bin/env bash
+shift
+exec bash -c "$*"
+EOF
+chmod +x "$tmp/remote-shell"
+(
+  cd "$tmp/fullstack" &&
+    export RSYNC_RSH=$tmp/remote-shell &&
+    mkdir site &&
+    echo 1 >site/index.html &&
+    scripts/deploy/ssh -k 2 -s site -r "cat index.html >$tmp/restarted" server "$tmp/server" 2>/dev/null &&
+    echo 2 >site/index.html &&
+    scripts/deploy/ssh -k 2 -s site server "$tmp/server" 2>/dev/null &&
+    echo 3 >site/index.html &&
+    scripts/deploy/ssh -k 2 -s site server "$tmp/server" 2>/dev/null &&
+    releases=("$tmp/server/releases"/*) &&
+    [[ $(<"$tmp/server/current/index.html") == 3 && ${#releases[@]} == 2 && $(<"$tmp/restarted") == 1 ]] &&
+    scripts/deploy/ssh -s site -b server "$tmp/server" 2>/dev/null &&
+    [[ $(<"$tmp/server/current/index.html") == 2 && $(scripts/host-arch server) == "$(uname -m)" ]] &&
+    rm -r site
+) || fail "fullstack: deploy/ssh does not ship, keep, restart, or roll back, or host-arch does not name the architecture of the server"
+# deploy/ssh takes files, a name with a colon included, and several sources, and refuses two that give the same name, a link, and a missing file.
+(
+  cd "$tmp/fullstack" &&
+    ship() { RSYNC_RSH=$tmp/remote-shell scripts/deploy/ssh "$@"; } &&
+      mkdir -p site/sub other &&
+      echo page >site/index.html && echo deep >site/sub/deep && echo hidden >site/.hidden &&
+      echo one >one.txt && echo colon >a:b && echo again >other/index.html && ln -s one.txt link.txt &&
+      ship -s one.txt "server" "$tmp/files" 2>/dev/null &&
+      [[ $(ls -A "$tmp/files/current/") == one.txt ]] &&
+      ship -s site -s one.txt -s a:b server "$tmp/files" 2>/dev/null &&
+      [[ $(<"$tmp/files/current/index.html") == page && $(<"$tmp/files/current/sub/deep") == deep &&
+        $(<"$tmp/files/current/.hidden") == hidden && $(<"$tmp/files/current/one.txt") == one &&
+        $(<"$tmp/files/current/a:b") == colon ]] &&
+      ! ship -s site -s other server "$tmp/files" 2>"$tmp/ssh.log" &&
+      grep -q "'index.html' comes from both site and other" "$tmp/ssh.log" &&
+      ! ship -s link.txt server "$tmp/files" 2>/dev/null &&
+      ! ship -s missing server "$tmp/files" 2>/dev/null &&
+      rm -r site other one.txt a:b link.txt
+) || fail "fullstack: deploy/ssh does not ship files and several sources, or takes a wrong one"
+# deploy/dioxus ships the bundle from where dx puts it: the target directory of Cargo, then the bin target, which can differ from the project.
+(
+  cd "$tmp/fullstack" &&
+    cp Cargo.toml "$tmp/Cargo.toml.orig" &&
+    printf '\n[[bin]]\nname = "other"\npath = "src/main.rs"\n' >>Cargo.toml &&
+    mkdir -p "$tmp/dx-target/dx/other/release/web" &&
+    echo 4 >"$tmp/dx-target/dx/other/release/web/index.html" &&
+    echo extra >"$tmp/extra.txt" &&
+    CARGO_TARGET_DIR=$tmp/dx-target RSYNC_RSH=$tmp/remote-shell \
+      scripts/deploy/dioxus -n -t x86_64-unknown-linux-gnu -s release/web -a "$tmp/extra.txt" server "$tmp/server" 2>/dev/null &&
+    [[ $(<"$tmp/server/current/index.html") == 4 && $(<"$tmp/server/current/extra.txt") == extra ]] &&
+    mv "$tmp/Cargo.toml.orig" Cargo.toml
+) || fail "fullstack: deploy/dioxus does not find the bundle in the target directory under the name of the bin target"

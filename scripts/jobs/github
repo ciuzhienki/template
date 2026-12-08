@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# The job of scripts/test for a Rust project on GitHub Actions: the workflow, lint:actions, and check:history.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+render github --data 'languages=["rust"]'
+setup github
+check github .config/mise/conf.d/github.toml .config/jactionlint.yaml .github/workflows/ci.yml
+dir=$tmp/github
+grep -q 'rustup component add clippy rustfmt llvm-tools-preview' "$dir/.github/workflows/ci.yml" ||
+  fail "github: the workflow does not install the components of Rust"
+! grep -q 'wasm32' "$dir/.github/workflows/ci.yml" || fail "github: the workflow adds the target of the browser to a project that does not build for it"
+# shellcheck disable=SC2016 # GitHub Actions expands ${{ }}, not the shell.
+grep -qxF '  group: ${{ github.workflow }}-${{ github.ref }}' "$dir/.github/workflows/ci.yml" ||
+  fail "github: the workflow does not keep the expressions of GitHub Actions, each on its own line"
+lint() { (cd "$dir" && mise run --quiet lint:actions >"$tmp/github-lint.log" 2>&1); }
+cp "$dir/.github/workflows/ci.yml" "$tmp/github-ci.yml"
+sed -i 's|^      - run: mise run ci$|      - run: \|\n          mise run fmt\n          mise run lint\n          mise run check\n          mise run build\n          mise run test\n          mise run coverage|' "$dir/.github/workflows/ci.yml"
+{ ! lint && grep -q '\[max-run-lines\]' "$tmp/github-lint.log"; } || fail "github: lint:actions passes a step of six lines"
+cp "$tmp/github-ci.yml" "$dir/.github/workflows/ci.yml"
+sed -i '/^    timeout-minutes: 30$/d' "$dir/.github/workflows/ci.yml"
+{ ! lint && grep -q '\[missing-timeout\]' "$tmp/github-lint.log"; } || fail "github: lint:actions passes a job without a timeout"
+printf '  missing-timeout: "off"\n' >>"$dir/.config/jactionlint.yaml"
+{ lint && (cd "$dir" && scripts/check/template); } || fail "github: a rule that the project adds below the region of .config/jactionlint.yaml does not apply, or fails check/template"
+(cd "$dir" && git checkout -q -- .github .config) || fail "github: cannot restore the workflow and the rules"
+git clone -q --depth 1 "file://$dir" "$tmp/github-shallow"
+(cd "$tmp/github-shallow" && ! mise run --quiet check:history 2>/dev/null) || fail "github: check:history passes a shallow clone"
+(cd "$dir" && mise run --quiet check:history) || fail "github: check:history fails the whole history"
+render github-none --data github=false
+[[ ! -e $tmp/github-none/.github && ! -e $tmp/github-none/.config/jactionlint.yaml && ! -e $tmp/github-none/.config/mise/conf.d/github.toml ]] ||
+  fail "github: github=false should omit .github/, .config/jactionlint.yaml, and github.toml"

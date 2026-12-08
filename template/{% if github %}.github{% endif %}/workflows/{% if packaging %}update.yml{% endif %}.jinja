@@ -1,0 +1,39 @@
+# TEMPLATE MANAGED
+# Every day, and when started by hand, looks for a new release of {{ upstream_title }}{% if "flatpak" in packages %} and a new version of the Flatpak runtime{% endif %}, and proposes each in a pull request, on which it starts CI, with scripts/update/propose.
+name: Update
+
+on:
+  schedule:
+    # A time of its own, from the name of the project (copier.yml).
+    - cron: "{{ 1 + schedule_seed % 59 }} {{ schedule_seed // 59 % 24 }} * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: {% raw %}${{ github.workflow }}{% endraw +%}
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: {% raw %}${{ github.token }}{% endraw +%}
+    steps:
+      - uses: actions/checkout@v7
+{% if "flatpak" in packages %}
+      # scripts/update/crates runs a script of Python with `uv`.
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: uv
+{% endif %}
+      - run: scripts/update/upstream && scripts/update/propose upstream
+{% if "flatpak" in packages %}
+      # A new runtime, even when the step before failed, which leaves main clean.
+      - run: scripts/update/runtime && scripts/update/propose runtime
+        if: {% raw %}${{ !cancelled() }}{% endraw +%}
+{% endif %}

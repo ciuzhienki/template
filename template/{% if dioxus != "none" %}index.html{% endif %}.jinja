@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<!-- region TEMPLATE MANAGED -->
+<!-- The page that `dx` builds the app into, adding its scripts. The lang of the page names the language of its text, which a screen reader speaks it in. -->
+<html lang="en">
+  <head>
+    <title>{{ project_name | e }}</title>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+{% if description %}
+    <meta name="description" content="{{ description | e }}" />
+{% endif %}
+  </head>
+  <body>
+    <div id="main"></div>
+  </body>
+<!-- endregion -->
+</html>

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Checks the mark of each file of template/, which check/template of a project relies on to tell what it compares. A file that the template manages carries `TEMPLATE MANAGED` in a comment of its kind, in its first three lines, not counting those of Jinja alone. A file that the project may add to has regions instead, from `region TEMPLATE MANAGED` to `endregion`, and opens with the first, after a shebang if it has one. A file that _skip_if_exists of copier.yml names, which the project owns after the copy, has a region too, wherever its syntax takes one.
+#
+# usage: lint/marks
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+log() { "$ROOT/template/scripts/log" "$1" lint/marks "$2"; }
+cd "$ROOT"
+
+(($# == 0)) || {
+  log E "usage: lint/marks"
+  exit 1
+}
+# The patterns of _skip_if_exists, of the paths that the template renders.
+mapfile -t owned < <(sed -n '/^_skip_if_exists:/,/^[^ ]/{s/^  - //p}' copier.yml)
+START='^[[:space:]]*(#|//|<!--) region TEMPLATE MANAGED( -->)?$'
+END='^[[:space:]]*(#|//|<!--) endregion( -->)?$'
+status=0
+error() {
+  log E "$1"
+  status=1
+}
+while IFS= read -r -d '' file; do
+  path=${file#template/}
+  # The path that it renders to, with any name that an answer gives.
+  rendered=$(sed -E 's/\{%[^%]*%\}//g; s/\{\{[^}]*\}\}/name/g; s/\.jinja$//' <<<"$path")
+  want=managed
+  for pattern in "${owned[@]}"; do
+    # shellcheck disable=SC2053 # The pattern is a glob.
+    [[ $rendered != $pattern ]] || want=owned
+  done
+  lines=$(grep -vE '^[[:space:]]*\{%.*%\}[[:space:]]*$' "$file" || true)
+  if grep -qE '^(#|//|<!--) TEMPLATE MANAGED( -->)?$' < <(head -n 3 <<<"$lines"); then
+    have=managed
+  elif grep -qE "$START" <<<"$lines"; then
+    have=region
+    awk -v start="$START" -v end="$END" '$0 ~ start { if (p) bad = 1; p = 1 } p && $0 ~ end { p = 0 } END { exit bad || p }' <<<"$lines" ||
+      error "$file does not close each of its managed regions (hint: end each with # endregion before the next one)"
+  else
+    error "$file has no mark (hint: put TEMPLATE MANAGED in a comment of its first three lines, or around each part that the template manages)"
+    continue
+  fi
+  if [[ $want == owned ]]; then
+    [[ $have == region ]] || error "$file is marked as managed, though _skip_if_exists names it, so that no update would reach it (hint: mark a region of it instead, or remove the name)"
+  elif [[ $have == region ]]; then
+    # A shebang may come first.
+    grep -qE "$START" < <(sed '1{/^#!/d}' <<<"$lines" | head -n 1) ||
+      error "$file has a managed region but does not open with one (hint: put # region TEMPLATE MANAGED first, after a shebang)"
+  fi
+done < <(template/scripts/ls-files template/)
+exit "$status"

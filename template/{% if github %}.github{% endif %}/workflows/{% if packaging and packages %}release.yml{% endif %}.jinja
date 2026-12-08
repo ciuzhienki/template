@@ -1,0 +1,64 @@
+# TEMPLATE MANAGED
+# Publishes the packages that packages.yml built in the same run as the release of the tag, such as v0.1.0-1, with scripts/publish; ci.yml calls it for a tag, once every check and package passed, and grants it what it needs: contents: write, to make the release, and id-token: write, for the token of the run that `cosign` signs with. COPR_WEBHOOK, a secret that ci.yml passes on, builds the RPM in Copr.{% if 'deb' in packages %} Then it publishes the APT repository that packages.yml made and signed, which replaces the whole site of GitHub Pages: ci.yml grants it pages: write, and the environment github-pages must let a tag of v* deploy, as its settings say.{% endif +%}
+name: Release
+
+on:
+  workflow_call:
+    secrets:
+      COPR_WEBHOOK:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      MISE_ENV: runner
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # `goreleaser` checks that the tag is at HEAD, among the tags before it.
+          fetch-depth: 0
+      # The packages, whose artifacts are named <format>-<architecture> or <format>-<index>, and no other artifact of the run, such as the site of an APT repository.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "*-*"
+          path: dist
+          merge-multiple: true
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: cosign goreleaser
+          cache: false
+      - run: scripts/publish "$GITHUB_REF_NAME"
+        env:
+          GITHUB_TOKEN: {% raw %}${{ github.token }}{% endraw +%}
+          COPR_WEBHOOK: {% raw %}${{ secrets.COPR_WEBHOOK }}{% endraw +%}
+{% if "deb" in packages %}
+
+  pages:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: {% raw %}${{ steps.deploy.outputs.page_url }}{% endraw +%}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: apt
+          path: site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5
+{% endif %}

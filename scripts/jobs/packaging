@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+# The job of scripts/test that renders a packaging project, whose slug ends in -packaging: the packages of another project, its upstream, with no language of its own, and its releases, which tag the version of the upstream project and the release of the package.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+render packaging --data 'project_name=Demo App Packaging' --data upstream=https://git.example.com:8443/demo-app.git
+dir=$tmp/packaging
+[[ ! -e $dir/src && ! -e $dir/scripts/version && ! -e $dir/CONTRIBUTING.md ]] ||
+  fail "packaging: src/, scripts/version, and CONTRIBUTING.md should not exist by default"
+! grep -qE '^(languages|description):' "$dir/.copier-answers.yml" ||
+  fail "packaging: Copier asks for languages or description of a packaging project"
+grep -qx 'UPSTREAM_URL=https://git.example.com:8443/demo-app.git' "$dir/upstream.env" ||
+  fail "packaging: upstream.env does not keep the upstream URL"
+grep -qx 'id: com.example.git.demo_app' "$dir/packaging/flatpak/com.example.git.demo_app.yml" ||
+  fail "packaging: the Flatpak manifest does not carry the app ID"
+# The template holds no version of the runtime; the copy writes the latest that Flathub has.
+grep -qE '^runtime-version: "[0-9]+(\.[0-9]+)*"$' "$dir/packaging/flatpak/com.example.git.demo_app.yml" ||
+  fail "packaging: the copy does not write the version of the Flatpak runtime (hint: check the network)"
+grep -qx 'This repository builds packages for \[Demo App\](https://git\.example\.com:8443/demo-app)\.' "$dir/README.md" ||
+  fail "packaging: README.md does not carry the generated description"
+grep -qx 'URL: *https://git\.example\.com:8443/demo-app' "$dir/packaging/rpm/demo-app.spec" ||
+  fail "packaging: the spec does not name the web page of the upstream project"
+grep -qx 'Open an issue before adding a feature; pull requests are welcome for other changes\.' "$dir/README.md" ||
+  fail "packaging: README.md does not carry the inline contributing text"
+grep -qx 'Maintainer: test <test@example\.com>' "$dir/packaging/deb/control" ||
+  fail "packaging: the Debian control does not name the maintainer of Git, user.name <user.email>"
+setup packaging
+check packaging .copr/Makefile .gitattributes .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env packaging/rpm/demo-app.spec packaging/windows/demo-app.wxs \
+  packaging/deb/{control,rules} scripts/package/{srpm,deb,flatpak,windows} scripts/update/{upstream,crates,runtime,propose} scripts/{publish,publish-apt,flatpak-image} \
+  .github/workflows/{ci,packages,release,update}.yml
+# A release tags v<version>-<release> of the spec, once UPSTREAM_REF is the tag of that version, and runs ci first, which the stand-in for mise of the job full records; the first one tags the initial commit, as main has no other before it.
+mkdir "$tmp/packaging-bin"
+cat >"$tmp/packaging-bin/mise" <<STUB
+#!/usr/bin/env bash
+if [[ \$* == "run ci" ]]; then echo ci >>"$tmp/packaging-ci.log"; exit 0; fi
+exec "$(command -v mise)" "\$@"
+STUB
+chmod +x "$tmp/packaging-bin/mise"
+pkg_path=$tmp/packaging-bin:$PATH
+# The stand-ins for curl, gh, goreleaser, flatpak, and the tools of Debian of the tests below, set before any subshell changes PATH.
+curl_path=$tmp/packaging-curl:$PATH
+gh_path=$tmp/packaging-gh:$PATH
+goreleaser_path=$tmp/packaging-goreleaser:$PATH
+flatpak_path=$tmp/packaging-flatpak:$PATH
+deb_path=$tmp/packaging-deb:$PATH
+(
+  cd "$dir" &&
+    export PATH=$pkg_path &&
+    ! scripts/release 2>"$tmp/packaging-release.log" &&
+    grep -q 'hint: mise run update:upstream' "$tmp/packaging-release.log" &&
+    sed -i 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.1.0/' upstream.env &&
+    git commit -qa --amend --no-edit &&
+    scripts/release 2>/dev/null &&
+    [[ $(git tag) == v0.1.0-1 ]] &&
+    scripts/release 2>/dev/null &&
+    [[ $(git tag) == v0.1.0-1 ]] &&
+    sed -i 's/^PACKAGE_RELEASE=1$/PACKAGE_RELEASE=2/' upstream.env &&
+    git commit -qam 'fix: rebuild the package' &&
+    scripts/release 2>/dev/null &&
+    [[ $(git describe --tags) == v0.1.0-2 ]] &&
+    [[ $(wc -l <"$tmp/packaging-ci.log") == 2 ]]
+) || fail "packaging: the releases do not refuse a branch, tag again what is tagged, or do not tag v<version>-<release>"
+
+# The source RPM of an upstream project here, a package of Cargo.toml without crates to vendor: the spec takes the version and license of Cargo.toml, and the package release of upstream.env, from scripts/package/srpm, and builds offline from it.
+if command -v rpmbuild >/dev/null && command -v rpmspec >/dev/null; then
+  up=$tmp/packaging-upstream
+  mkdir -p "$up/src"
+  printf '[package]\nname = "demo-app"\nversion = "0.2.0"\nedition = "2024"\nlicense = "MIT OR Apache-2.0"\n' >"$up/Cargo.toml"
+  printf 'fn main() {}\n' >"$up/src/main.rs"
+  printf 'MIT\n' >"$up/LICENSE"
+  printf '# Demo\n' >"$up/README.md"
+  (cd "$up" && cargo generate-lockfile --offline -q && git init -q -b main && git add -A && git commit -qm init && git tag v0.2.0 && git tag v0.3.0) ||
+    fail "packaging: cannot make the upstream project"
+  srpm() { (cd "$dir" && rm -rf "$tmp/packaging-srpm" && scripts/package/srpm -o "$tmp/packaging-srpm" >/dev/null 2>"$tmp/packaging-srpm.log"); }
+  query() { rpm -qp --qf '%{version} %{release} %{license}' "$tmp"/packaging-srpm/*.src.rpm; }
+  (
+    cd "$dir" &&
+      sed -i -e "s|^UPSTREAM_URL=.*|UPSTREAM_URL=file://$up|" -e 's/^UPSTREAM_REF=.*/UPSTREAM_REF=main/' -e 's/^PACKAGE_RELEASE=.*/PACKAGE_RELEASE=1/' upstream.env &&
+      srpm && [[ $(query) =~ ^0\.2\.0\ 0\.1\.[0-9]{8}git[0-9a-f]+(\.[^ ]+)?\ MIT\ OR\ Apache-2\.0$ ]] &&
+      sed -i -e 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.2.0/' -e 's/^PACKAGE_RELEASE=.*/PACKAGE_RELEASE=2/' upstream.env &&
+      srpm && [[ $(query) =~ ^0\.2\.0\ 2(\.[^ ]+)?\ MIT\ OR\ Apache-2\.0$ ]] &&
+      rpmbuild --rebuild --nodeps --define "_topdir $tmp/packaging-rpmbuild" --define "_tmppath $TMPDIR" "$tmp"/packaging-srpm/*.src.rpm >/dev/null 2>&1 &&
+      [[ -n $(find "$tmp/packaging-rpmbuild/RPMS" -name 'demo-app-0.2.0-2*.rpm') ]] &&
+      sed -i 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.3.0/' upstream.env &&
+      ! srpm && grep -q 'v0.3.0 of Demo App has version 0.2.0' "$tmp/packaging-srpm.log" &&
+      sed -i 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.2.0/' upstream.env &&
+      sed -i 's/^Version: .*/Version:        0.1.0/' packaging/rpm/demo-app.spec &&
+      ! srpm && grep -q 'hint: Version: %{upstream_version}' "$tmp/packaging-srpm.log" &&
+      git checkout -q -- upstream.env packaging/rpm/demo-app.spec
+  ) || fail "packaging: the source RPM does not take the version, license, and release from upstream, or does not build, or takes a mismatch $(cat "$tmp/packaging-srpm.log")"
+else
+  log W "packaging skips the source RPM (hint: install rpm-build)"
+fi
+
+# The Flatpak moves to the latest runtime that the images of Flathub for CI have, which a stand-in for curl lists, as it lists the releases of an upstream project on GitHub for a test below, a version that no image has yet, and gets one when its manifest has none; CI takes the image from the manifest.
+mkdir "$tmp/packaging-curl"
+cat >"$tmp/packaging-curl/curl" <<'STUB'
+#!/usr/bin/env bash
+case $* in
+*/token?*) echo '{"token":"t"}' ;;
+*/tags/list?*) echo '{"name":"flathub-infra/flatpak-github-actions","tags":["freedesktop-25.08","freedesktop-99.08","freedesktop-26.08","gnome-100","freedesktop-nightly"]}' ;;
+*/releases?per_page=*)
+  echo "$*" >>"${0%/*}.log"
+  echo '[{"tag_name":"v0.10.0","draft":false,"prerelease":true},{"tag_name":"v0.4.0","draft":true,"prerelease":false},{"tag_name":"v0.3.0","draft":false,"prerelease":false},{"tag_name":"v0.2.0","draft":false,"prerelease":false}]'
+  ;;
+*'%{http_code}'*/refs/heads/runtime/org.freedesktop.Sdk.Extension.llvm2[02]/*/99.08) echo 200 ;;
+*'%{http_code}'*/refs/heads/runtime/*) echo 404 ;;
+*/refs/heads/runtime/org.gnome.Sdk/*/100) echo ab0123456789 ;;
+*/objects/ab/0123456789.commit) printf 'x\0[Extension org.freedesktop.Sdk.Extension]\ndirectory = lib/sdk\nversions = 98.08\n\0[Extension org.freedesktop.Platform.codecs-extra]\nversion = 99.08\n' ;;
+*) exit 22 ;;
+esac
+STUB
+chmod +x "$tmp/packaging-curl/curl"
+(
+  cd "$dir" &&
+    export PATH=$curl_path &&
+    sed -i '/^runtime-version:/d' packaging/flatpak/com.example.git.demo_app.yml &&
+    ! scripts/flatpak-image 2>"$tmp/packaging-image.log" &&
+    grep -q 'hint: mise run update:runtime' "$tmp/packaging-image.log" &&
+    scripts/update/runtime 2>/dev/null &&
+    [[ $(sed -n '/^runtime:/{n;p}' packaging/flatpak/com.example.git.demo_app.yml) == 'runtime-version: "99.08"' ]] &&
+    sed -i 's/^runtime-version: .*/runtime-version: "25.08"/' packaging/flatpak/com.example.git.demo_app.yml &&
+    [[ $(scripts/flatpak-image) == ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08 ]] &&
+    scripts/update/runtime 2>/dev/null &&
+    grep -qx 'runtime-version: "99.08"' packaging/flatpak/com.example.git.demo_app.yml &&
+    [[ $(scripts/flatpak-image) == ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-99.08 ]] &&
+    grep -q 'the latest, already' < <(scripts/update/runtime 2>&1)
+) || fail "packaging: update/runtime does not write or move the version of the runtime to the latest of the images, or flatpak-image does not follow it"
+
+# An SDK extension of a version of its own moves to the newest that Flathub has for the Freedesktop SDK under the runtime, past a gap, in its name and its folder: that of the runtime for org.freedesktop.Sdk, else the one that the metadata of the SDK names; with none as new, it warns.
+manifest=$dir/packaging/flatpak/com.example.git.demo_app.yml
+cp "$manifest" "$tmp/packaging-manifest.yml"
+(
+  cd "$dir" &&
+    export PATH=$curl_path &&
+    sed -i -e '/^  - org.freedesktop.Sdk.Extension.rust-stable$/a\  - org.freedesktop.Sdk.Extension.llvm19' -e 's#^\(      append-path: .*\)$#\1:/usr/lib/sdk/llvm19/bin#' "$manifest" &&
+    scripts/update/runtime 2>"$tmp/packaging-runtime.log" &&
+    grep -qx '  - org.freedesktop.Sdk.Extension.llvm22' "$manifest" &&
+    grep -q ':/usr/lib/sdk/llvm22/bin$' "$manifest" &&
+    ! grep -q llvm19 "$manifest" &&
+    grep -q 'the Flatpak builds with llvm22, not llvm19, the newest for the Freedesktop SDK 99.08' "$tmp/packaging-runtime.log" &&
+    sed -i -e 's/^sdk: .*/sdk: org.gnome.Sdk/' -e 's/^runtime-version: .*/runtime-version: "100"/' "$manifest" &&
+    scripts/update/runtime 2>"$tmp/packaging-runtime.log" &&
+    grep -q ' W update/runtime: Flathub has no llvm22 or newer for the Freedesktop SDK 98.08 ' "$tmp/packaging-runtime.log" &&
+    grep -qx '  - org.freedesktop.Sdk.Extension.llvm22' "$manifest"
+) || fail "packaging: update/runtime does not move an SDK extension of a version of its own to the newest for the runtime $(cat "$tmp/packaging-runtime.log")"
+cp "$tmp/packaging-manifest.yml" "$manifest"
+
+# The Update workflow proposes the new runtime on a branch of its own, with a stand-in for gh, which fails to open a pull request under GH_FAIL and lists those it opened, then leaves main clean; a branch that a run left without a pull request it proposes again, and the same change once more proposes nothing. Outside of it, the script refuses to run, and leaves the change alone.
+git init -q --bare "$tmp/packaging-origin.git"
+mkdir "$tmp/packaging-gh"
+cat >"$tmp/packaging-gh/gh" <<EOF
+#!/usr/bin/env bash
+[[ "\$1 \$2" != "pr create" || -z \${GH_FAIL:-} ]] || exit 1
+if [[ "\$1 \$2" == "pr list" ]]; then
+  grep -q "^pr create --head \$4 " "$tmp/packaging-gh.log" && echo 1
+  exit 0
+fi
+echo "\$*" >>"$tmp/packaging-gh.log"
+EOF
+chmod +x "$tmp/packaging-gh/gh"
+(
+  cd "$dir" &&
+    export PATH=$gh_path &&
+    git remote add origin "$tmp/packaging-origin.git" &&
+    git push -q origin main &&
+    ! GITHUB_ACTIONS='' scripts/update/propose runtime 2>/dev/null &&
+    grep -qx 'runtime-version: "99.08"' packaging/flatpak/com.example.git.demo_app.yml &&
+    [[ ! -s $tmp/packaging-gh.log ]] &&
+    export GITHUB_ACTIONS=true &&
+    ! GH_FAIL=1 scripts/update/propose runtime 2>/dev/null &&
+    git ls-remote --exit-code --heads origin build/runtime-99-08 >/dev/null &&
+    [[ $(git symbolic-ref --short HEAD) == main && -z $(git status --porcelain) && ! -s $tmp/packaging-gh.log ]] &&
+    sed -i 's/^runtime-version: .*/runtime-version: "99.08"/' packaging/flatpak/com.example.git.demo_app.yml &&
+    scripts/update/propose runtime 2>/dev/null &&
+    git ls-remote --exit-code --heads origin build/runtime-99-08 >/dev/null &&
+    [[ $(git symbolic-ref --short HEAD) == main && -z $(git status --porcelain) ]] &&
+    grep -q '^pr create --head build/runtime-99-08 --title build: build the Flatpak on org.freedesktop.Platform 99.08' "$tmp/packaging-gh.log" &&
+    grep -qx 'workflow run ci.yml --ref build/runtime-99-08' "$tmp/packaging-gh.log" &&
+    sed -i 's/^runtime-version: .*/runtime-version: "99.08"/' packaging/flatpak/com.example.git.demo_app.yml &&
+    scripts/update/propose runtime 2>/dev/null &&
+    [[ $(wc -l <"$tmp/packaging-gh.log") == 2 && -z $(git status --porcelain) ]]
+) || fail "packaging: update/propose runs outside of the Update workflow, does not propose the runtime on its branch, or does not leave main clean"
+
+# publish names each file after the version and the package release, as the RPM names itself, whatever the architecture that it names, gathers them from the folders of the artifacts, and hands them to goreleaser, a stand-in that lists them, all but the RPM, which Copr publishes; again, it names nothing twice.
+mkdir -p "$tmp/packaging-goreleaser"
+printf '#!/usr/bin/env bash\nls dist >"%s"\n' "$tmp/packaging-published" >"$tmp/packaging-goreleaser/goreleaser"
+chmod +x "$tmp/packaging-goreleaser/goreleaser"
+(
+  cd "$dir" &&
+    export PATH=$goreleaser_path &&
+    sed -i -e 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.1.0/' -e 's/^PACKAGE_RELEASE=.*/PACKAGE_RELEASE=2/' upstream.env &&
+    mkdir -p dist/rpm/x86_64 dist/windows dist/flatpak &&
+    touch dist/rpm/x86_64/demo-app-0.1.0-2.fc45.x86_64.rpm dist/windows/demo-app-0.1.0-x64.msi dist/windows/demo-app-0.1.0-arm64.exe dist/flatpak/demo_app-x86_64.flatpak dist/flatpak/demo_app-aarch64.flatpak &&
+    scripts/publish v0.1.0-2 2>/dev/null &&
+    [[ $(LC_ALL=C sort "$tmp/packaging-published" | tr '\n' ' ') == 'demo-app-0.1.0-2-arm64.exe demo-app-0.1.0-2-x64.msi demo_app-0.1.0-2-aarch64.flatpak demo_app-0.1.0-2-x86_64.flatpak ' ]] &&
+    scripts/publish v0.1.0-2 2>/dev/null &&
+    [[ $(LC_ALL=C sort "$tmp/packaging-published" | tr '\n' ' ') == 'demo-app-0.1.0-2-arm64.exe demo-app-0.1.0-2-x64.msi demo_app-0.1.0-2-aarch64.flatpak demo_app-0.1.0-2-x86_64.flatpak ' ]] &&
+    rm -r dist &&
+    git checkout -q -- upstream.env
+) || fail "packaging: publish does not name each file after the version and the package release, or names one twice $(cat "$tmp/packaging-published" 2>/dev/null)"
+
+# package/flatpak checks the manifest with the linter of Flathub before the build, and the build in repo/ after it, and lets pass what only the build of Flathub passes and the branch of the upstream module; a manifest that fails stops before the build. The stand-ins list what runs.
+mkdir -p "$tmp/packaging-flatpak"
+for tool in flatpak flatpak-builder flatpak-builder-lint; do
+  printf '#!/usr/bin/env bash\necho "%s $*" >>"%s"\n' "$tool" "$tmp/packaging-flatpak.log" >"$tmp/packaging-flatpak/$tool"
+done
+# flatpak names the architecture, has no org.flatpak.Builder, and writes the bundle; the linter fails where the test asks it to.
+cat >>"$tmp/packaging-flatpak/flatpak" <<'STUB'
+case $1 in --default-arch) echo x86_64 ;; info) exit 1 ;; build-bundle) touch "$4" ;; esac
+STUB
+printf '[[ ! -e $%s ]]\n' LINT_FAILS >>"$tmp/packaging-flatpak/flatpak-builder-lint"
+chmod +x "$tmp/packaging-flatpak"/*
+(
+  cd "$dir" &&
+    export PATH=$flatpak_path LINT_FAILS=$tmp/packaging-lint-fails &&
+    scripts/package/flatpak 2>/dev/null &&
+    [[ -f dist/demo_app-x86_64.flatpak ]] &&
+    [[ $(grep -o '^flatpak-builder[^ ]* [^ ]*' "$tmp/packaging-flatpak.log" | tr '\n' ' ') == 'flatpak-builder-lint --exceptions flatpak-builder --user flatpak-builder-lint --exceptions ' ]] &&
+    grep -q ' manifest packaging/flatpak/com.example.git.demo_app.yml$' "$tmp/packaging-flatpak.log" &&
+    grep -q ' repo repo$' "$tmp/packaging-flatpak.log" &&
+    [[ $(cat .flatpak-builder/lint-exceptions.json) == '{"com.example.git.demo_app": ["appstream-external-screenshot-url", "appstream-screenshots-not-mirrored-in-ostree", "module-demo-app-source-git-branch"]}' ]] &&
+    rm -r dist "$tmp/packaging-flatpak.log" &&
+    touch "$tmp/packaging-lint-fails" &&
+    ! scripts/package/flatpak 2>/dev/null &&
+    ! grep -q '^flatpak-builder ' "$tmp/packaging-flatpak.log" &&
+    rm -r .flatpak-builder
+) || fail "packaging: package/flatpak does not lint the manifest and the build as Flathub does, or builds after a manifest that fails $(cat "$dir/.flatpak-builder/lint-exceptions.json" 2>/dev/null)"
+
+# package/deb builds only on a release of Debian or Ubuntu, which names the version, and says so elsewhere; CI builds on each.
+mkdir -p "$tmp/packaging-deb"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$tmp/packaging-deb/dpkg-buildpackage"
+# dpkg-deb reads a field of a stand-in package, a file of fields; apt-ftparchive lists what it indexes.
+cat >"$tmp/packaging-deb/dpkg-deb" <<'STUB'
+#!/usr/bin/env bash
+[[ $1 == -f ]] && sed -n "s/^$3: //p" "$2"
+STUB
+cat >"$tmp/packaging-deb/apt-ftparchive" <<'STUB'
+#!/usr/bin/env bash
+case " $* " in *" packages "*) echo "Package: demo-app" ;; *" release "*) echo "Origin: Demo App" ;; esac
+STUB
+chmod +x "$tmp/packaging-deb"/*
+if ! (. /etc/os-release && [[ $ID =~ ^(debian|ubuntu)$ ]]); then
+  (
+    cd "$dir" &&
+      export PATH=$deb_path &&
+      ! scripts/package/deb . 2>"$tmp/packaging-deb.log" &&
+      grep -q 'not a release of Debian or Ubuntu' "$tmp/packaging-deb.log"
+  ) || fail "packaging: package/deb does not refuse a system other than Debian or Ubuntu $(cat "$tmp/packaging-deb.log")"
+fi
+
+# publish-apt puts each package in the suite of the codename that its version ends in, signs each suite with sq, which gpgv checks as the apt of an older release does, and refuses a suite without every architecture, or two packages for one, so that a gap never reaches the site.
+if command -v sq >/dev/null && command -v gpgv >/dev/null; then
+  debs=$tmp/packaging-debs
+  mkdir -p "$debs" "$tmp/packaging-sq"
+  for target in 0.1.0-2~debian.13~trixie/amd64 0.1.0-2~debian.13~trixie/arm64 0.1.0-2~ubuntu.24.04~noble/amd64 0.1.0-2~ubuntu.24.04~noble/arm64; do
+    printf 'Version: %s\nArchitecture: %s\n' "${target%/*}" "${target#*/}" >"$debs/demo-app_${target%/*}_${target#*/}.deb"
+  done
+  (
+    cd "$dir" &&
+      export PATH=$deb_path SEQUOIA_HOME=$tmp/packaging-sq &&
+      sq key generate --own-key --name 'Demo App' --profile rfc4880 --cipher-suite cv25519 --without-password \
+        --cannot-encrypt --cannot-authenticate --expiration 1d --output "$tmp/packaging-key.pgp" --rev-cert "$tmp/packaging-key.rev" 2>/dev/null &&
+      scripts/publish-apt -k "$tmp/packaging-key.pgp" "$debs" "$tmp/packaging-site" 2>/dev/null &&
+      site=$tmp/packaging-site &&
+      [[ $(cd "$site" && find . -type f | LC_ALL=C sort | tr '\n' ' ') == "./demo-app-archive-keyring.asc $(
+        for codename in noble trixie; do
+          printf './dists/%s/InRelease ./dists/%s/Release ' "$codename" "$codename"
+          for arch in amd64 arm64; do printf './dists/%s/main/binary-%s/Packages ./dists/%s/main/binary-%s/Packages.gz ' "$codename" "$arch" "$codename" "$arch"; done
+        done
+        for codename in noble trixie; do
+          printf './pool/%s/demo-app_0.1.0-2~%s_%s.deb ' "$codename" "$([[ $codename == noble ]] && echo ubuntu.24.04~noble || echo debian.13~trixie)" amd64
+          printf './pool/%s/demo-app_0.1.0-2~%s_%s.deb ' "$codename" "$([[ $codename == noble ]] && echo ubuntu.24.04~noble || echo debian.13~trixie)" arm64
+        done
+      )" ]] &&
+      sq packet dearmor "$site/demo-app-archive-keyring.asc" --output "$tmp/packaging-keyring.pgp" 2>/dev/null &&
+      gpgv --keyring "$tmp/packaging-keyring.pgp" "$site/dists/trixie/InRelease" 2>/dev/null &&
+      gpgv --keyring "$tmp/packaging-keyring.pgp" "$site/dists/noble/InRelease" 2>/dev/null &&
+      ! grep -q PRIVATE "$site/demo-app-archive-keyring.asc" &&
+      rm "$debs"/*noble_arm64.deb &&
+      ! scripts/publish-apt -k "$tmp/packaging-key.pgp" "$debs" "$site" 2>"$tmp/packaging-apt.log" &&
+      grep -q 'none for noble on arm64' "$tmp/packaging-apt.log" &&
+      cp "$debs"/*noble_amd64.deb "$debs/copy.deb" &&
+      ! scripts/publish-apt -k "$tmp/packaging-key.pgp" "$debs" "$site" 2>"$tmp/packaging-apt.log" &&
+      grep -q 'are both for noble on amd64' "$tmp/packaging-apt.log"
+  ) || fail "packaging: publish-apt does not lay out, sign, or check the APT repository $(cat "$tmp/packaging-apt.log" 2>/dev/null)"
+  log I "packaging signs an APT repository that gpgv checks"
+else
+  log W "packaging skips the APT repository (hint: install sq and gnupg)"
+fi
+
+# A packaging project may select a subset of package formats, such as Windows alone, without RPM or Flatpak files.
+render packaging-win --data 'project_name=Demo App Packaging' --data upstream=https://git.example.com:8443/demo-app.git --data 'packages=["windows"]'
+win=$tmp/packaging-win
+[[ ! -e $win/.copr && ! -e $win/.gitattributes && ! -e $win/packaging/rpm && ! -e $win/packaging/flatpak && ! -e $win/scripts/package/srpm && ! -e $win/scripts/package/flatpak && ! -e $win/scripts/update/crates && ! -e $win/scripts/update/runtime && ! -e $win/scripts/flatpak-image && ! -e $win/packaging/deb && ! -e $win/scripts/package/deb && ! -e $win/scripts/publish-apt ]] ||
+  fail "packaging: selecting only windows should omit RPM, Debian, and Flatpak files"
+! grep -q '^app_id:' "$win/.copier-answers.yml" ||
+  fail "packaging: selecting only windows should not ask for app_id"
+setup packaging-win
+check packaging-win .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env packaging/windows/demo-app.wxs \
+  scripts/package/windows scripts/update/{upstream,propose} scripts/publish .github/workflows/{ci,packages,release,update}.yml
+! grep -qE 'flatpak|rpm|runtime|deb|apt|pages' "$win/.github/workflows/packages.yml" "$win/.github/workflows/update.yml" "$win/.github/workflows/release.yml" ||
+  fail "packaging: the workflows of windows alone build, update, or publish a Flatpak, an RPM, or a Debian package"
+(
+  cd "$win" &&
+    export PATH=$pkg_path &&
+    sed -i 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.1.0/' upstream.env &&
+    git commit -qa --amend --no-edit &&
+    scripts/release 2>/dev/null &&
+    [[ $(git tag) == v0.1.0-1 ]] &&
+    sed -i 's/^PACKAGE_RELEASE=1$/PACKAGE_RELEASE=2/' upstream.env &&
+    git commit -qam 'fix: rebuild windows package' &&
+    scripts/release 2>/dev/null &&
+    [[ $(git describe --tags) == v0.1.0-2 ]]
+) || fail "packaging: a subset without RPM fails to release from upstream.env"
+# The Windows package of a release refuses a Cargo.toml of another version before it builds anything.
+wup=$tmp/packaging-win-upstream
+mkdir -p "$wup/src"
+printf '[package]\nname = "demo-app"\nversion = "0.2.0"\nedition = "2024"\n' >"$wup/Cargo.toml"
+printf 'fn main() {}\n' >"$wup/src/main.rs"
+(
+  cd "$win" &&
+    sed -i 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.3.0/' upstream.env &&
+    ! scripts/package/windows "$wup" 2>"$tmp/packaging-win.log" &&
+    grep -q 'v0.3.0 of Demo App has version 0.2.0' "$tmp/packaging-win.log" &&
+    [[ ! -e $wup/target ]] &&
+    git checkout -q -- upstream.env
+) || fail "packaging: the Windows package of a release does not refuse a Cargo.toml of another version before it builds $(cat "$tmp/packaging-win.log")"
+# update/upstream takes, of an upstream project on GitHub, the latest release that its CI published, past a draft, a prerelease, and a tag without a release, with the commit of its tag, through a stand-in for curl and a Git that reads the address of GitHub as a folder here; elsewhere, the latest tag of a version. The time of the Update workflow comes from the name of the project.
+gup=$tmp/packaging-gh-upstream
+mkdir -p "$gup"
+(cd "$gup" && git init -q -b main && git commit -q --allow-empty -m one && git tag v0.2.0 && git commit -q --allow-empty -m two && git tag v0.3.0 && git tag v0.4.0 && git tag v0.10.0) ||
+  fail "packaging: cannot make the upstream project on GitHub"
+(
+  cd "$win" &&
+    sed -i 's|^UPSTREAM_URL=.*|UPSTREAM_URL=https://github.com/demo/demo-app.git|' upstream.env &&
+    PATH=$curl_path GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$gup.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/demo/demo-app.git \
+      scripts/update/upstream 2>"$tmp/packaging-upstream.log" &&
+    grep -qx UPSTREAM_REF=v0.3.0 upstream.env &&
+    grep -q "the packages build v0.3.0, at $(git -C "$gup" rev-parse v0.3.0)" "$tmp/packaging-upstream.log" &&
+    grep -q 'https://api.github.com/repos/demo/demo-app/releases' "$tmp/packaging-curl.log" &&
+    sed -i -e "s|^UPSTREAM_URL=.*|UPSTREAM_URL=file://$gup|" -e 's/^UPSTREAM_REF=.*/UPSTREAM_REF=main/' upstream.env &&
+    scripts/update/upstream 2>"$tmp/packaging-upstream.log" &&
+    grep -qx UPSTREAM_REF=v0.10.0 upstream.env &&
+    [[ $(wc -l <"$tmp/packaging-curl.log") == 1 ]] &&
+    git checkout -q -- upstream.env &&
+    grep -qE '^    - cron: "([1-9]|[1-5][0-9]) ([0-9]|1[0-9]|2[0-3]) \* \* \*"$' .github/workflows/update.yml
+) || fail "packaging: update/upstream does not take the latest published release on GitHub or the latest tag elsewhere, or the Update workflow has no time of its own $(cat "$tmp/packaging-upstream.log")"
+
+# A packaging project may also select no built-in package format.
+render packaging-none --data 'project_name=Demo App Packaging' --data upstream=https://git.example.com:8443/demo-app.git --data 'packages=[]'
+none=$tmp/packaging-none
+[[ ! -e $none/packaging && ! -e $none/scripts/package && ! -e $none/.copr && ! -e $none/.gitattributes && ! -e $none/.github/workflows/packages.yml && ! -e $none/.github/workflows/release.yml ]] ||
+  fail "packaging: selecting no format should omit packaging/, scripts/package/, and the workflows of the packages"
+setup packaging-none
+check packaging-none .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env scripts/update/{upstream,propose} scripts/publish .github/workflows/{ci,update}.yml
+log I "packaging releases v0.1.0-1, and v0.1.0-2 for a new package release"

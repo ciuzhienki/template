@@ -1,0 +1,38 @@
+# region TEMPLATE MANAGED
+# endregion
+# The RPM of {{ upstream_title }}, for Copr and for CI. scripts/package/srpm makes the source package: the source of {{ upstream_title }} at UPSTREAM_REF of upstream.env, and its crates, which the build takes without network. It defines above these lines what the spec takes from there: `upstream_version` and `upstream_license`, from the Cargo.toml of {{ upstream_title }}, and `pkgrel`, the package release of upstream.env, 1 for each version, then 2 and on for a new package of the same version, as the tag of a release of this repository says, such as v0.1.0-2. For a branch, it defines `snapshot` too, the date and commit that the release then names.
+# No `debuginfo` package, which Copr would build for nothing, and no debug information for it, which the build of Rust would write only for brp-strip to remove.
+%global debug_package %{nil}
+%global rustflags_debuginfo 0
+# The releases of this repository say what changed, rather than a changelog here.
+%global source_date_epoch_from_changelog 0
+
+Name:           {{ upstream_slug }}
+Version:        %{upstream_version}
+Release:        %{?snapshot:0.}%{pkgrel}%{?snapshot:.%{snapshot}}%{?dist}
+Summary:        {{ upstream_title }}
+# The license of {{ upstream_title }}; the crates that it builds into the binary have their own, in vendor/, which an expression after it, such as `AND (MIT OR Apache-2.0)`, adds.
+License:        %{upstream_license}
+URL:            {{ upstream_web }}
+Source0:        {{ upstream_slug }}-%{version}.tar.gz
+Source1:        {{ upstream_slug }}-%{version}-vendor.tar.xz
+
+BuildRequires:  cargo
+BuildRequires:  rust
+
+%description
+{{ upstream_title }}.
+
+%prep
+%autosetup -a 1
+
+%build
+cargo build --offline --locked --release
+
+%install
+install -Dm0755 target/release/{{ upstream_slug }} %{buildroot}%{_bindir}/{{ upstream_slug }}
+
+%files
+%license LICENSE*
+%doc README*
+%{_bindir}/{{ upstream_slug }}

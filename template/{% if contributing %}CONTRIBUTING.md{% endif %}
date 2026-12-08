@@ -1,0 +1,47 @@
+<!-- region TEMPLATE MANAGED -->
+
+# Contributing
+
+Follow the style guides in [`docs/style/`](docs/style/).
+<!-- endregion -->
+
+<!-- The channels for contributions and communication. By default, write: "Open an issue before adding a feature; pull requests are welcome for other changes." -->
+
+Open an issue before adding a feature; pull requests are welcome for other changes.
+
+<!-- Optional. Some exceptions. -->
+
+## Table of Contents
+
+<!-- Update based on the headings, and add anchors for easy reference. -->
+
+- [Contributing](#contributing)
+  - [Table of Contents](#table-of-contents)
+  - [Architecture](#architecture)
+  - [Development Setup](#development-setup)
+  - [Workflow](#workflow)
+  - [Decisions](#decisions)
+
+## Architecture
+
+<!-- The project hierarchy with text or diagrams and key concepts. -->
+
+<!-- Optional. The code map. Where to start reading, and the main entry points by the names of Architecture, without the layout that `general.md` gives. -->
+
+## Development Setup
+
+<!-- Optional. What developers install by hand first. -->
+
+<!-- The commands that lead to one visible result, with what confirms that they worked. Outline any security considerations, if applicable. -->
+
+## Workflow
+
+<!-- One ordinary change from local testing through checks and pull request to release, naming only the steps of this project. -->
+
+<!-- Optional. The rules that a change could break without a test failing, and what breaks. -->
+
+## Decisions
+
+<!-- The few choices that a newcomer would question, each with its problem, the rejected alternative, and the trade-off. By default, write: "There are none so far." -->
+
+There are none so far.

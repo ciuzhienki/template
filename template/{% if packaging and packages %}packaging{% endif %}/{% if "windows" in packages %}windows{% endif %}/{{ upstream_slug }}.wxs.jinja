@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- region TEMPLATE MANAGED -->
+<!-- endregion -->
+<!-- The MSI of {{ upstream_title }}, which scripts/package/windows builds with WiX: `wix build -arch x64 -d Version=<x.y.z> -d Bin=<{{ upstream_slug }}.exe> -d Source=<source of {{ upstream_title }}> packaging/windows/{{ upstream_slug }}.wxs`. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- The upgrade code stays the same across versions, so that a newer MSI replaces an older one. A new package release of the same version, such as v0.1.0-2 after v0.1.0-1, replaces it too: the version of an MSI has no place for the package release. -->
+  <Package Name="{{ upstream_title }}" Manufacturer="{{ upstream_owner or upstream_title }}" Version="$(Version)" UpgradeCode="{{ upstream_url | to_uuid }}">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of {{ upstream_title }} is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="{{ upstream_slug }}">
+        <Component>
+          <File Source="$(Bin)" Name="{{ upstream_slug }}.exe" KeyPath="yes" />
+          <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" System="yes" Action="set" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+  </Package>
+</Wix>

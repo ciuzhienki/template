@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Moves the Flatpak manifest in packaging/flatpak/ to the latest version of its runtime that the container images of Flathub for CI hold, as the newest of their tags names it, such as gnome-51, so that CI has an image to build it in; it changes nothing when the manifest has that version already, and writes the line below `runtime:` when the manifest has none, as after Copier made it, which runs this then. Each SDK extension of a version of its own, such as org.freedesktop.Sdk.Extension.llvm21, which Flathub builds for a few versions of the Freedesktop SDK alone, moves with it to the newest that Flathub has for the version of the Freedesktop SDK under the runtime: 25.08 for GNOME 50, as the metadata of org.gnome.Sdk in the repository of Flathub says. It needs curl alone, which Copier finds before mise installs any tool.
+#
+# usage: update/runtime
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" update/runtime "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 0)) || fail "takes no arguments (usage: update/runtime)"
+command -v curl >/dev/null || fail "curl not found"
+cd "$ROOT"
+manifest=$(echo packaging/flatpak/*.yml)
+current=$(sed -nE 's/^runtime-version: *"?([^"]*)"?$/\1/p' "$manifest")
+# ghcr.io/<repository>:<series>-<version>, of the version in the manifest, or of a stand-in until it has one.
+image=$(scripts/flatpak-image -v "${current:-0}")
+repository=${image#*/} tag=${image##*:}
+repository=${repository%:*} series=${tag%-*}
+
+# The registry gives a token to read a public image to anyone who asks; both answers are JSON of one line, which sed and grep read without jq.
+token=$(curl -fsS "https://ghcr.io/token?scope=repository:$repository:pull" | sed -nE 's/.*"token": *"([^"]+)".*/\1/p')
+[[ -n $token ]] || fail "ghcr.io gives no token to read $repository"
+latest=$(curl -fsS -H "Authorization: Bearer $token" "https://ghcr.io/v2/$repository/tags/list?n=10000" |
+  { grep -oE "\"$series-[0-9]+(\\.[0-9]+)*\"" || true; } | tr -d '"' | sed "s/^$series-//" | sort -V | tail -n 1)
+[[ -n $latest ]] || fail "ghcr.io/$repository has no tag $series-<version>"
+if [[ -z $current ]]; then
+  sed -i "/^runtime:/a runtime-version: \"$latest\"" "$manifest"
+  log I "the Flatpak builds on $series $latest"
+elif [[ $(printf '%s\n' "$current" "$latest" | sort -V | tail -n 1) == "$current" ]]; then
+  log I "the Flatpak builds on $series $current, the latest, already"
+else
+  sed -i "s/^runtime-version: .*/runtime-version: \"$latest\"/" "$manifest"
+  log I "the Flatpak builds on $series $latest, not $current"
+fi
+
+# The extensions of a version of their own, such as llvm21 of org.freedesktop.Sdk.Extension.llvm21; rust-stable has none.
+mapfile -t versioned < <(sed -nE 's/^ *- org\.freedesktop\.Sdk\.Extension\.([a-z]+[0-9]+)$/\1/p' "$manifest")
+((${#versioned[@]})) || exit 0
+REPO=https://dl.flathub.org/repo
+# The architecture of this machine, as Flatpak names it too, such as x86_64 or aarch64.
+ARCH=$(uname -m)
+# Whether Flathub has a runtime at a branch: the status of its ref, 200 or 404.
+has() {
+  local status
+  status=$(curl -sS -o /dev/null -w '%{http_code}' "$REPO/refs/heads/runtime/$1/$ARCH/$2") || fail "cannot reach $REPO"
+  case $status in
+  200) return 0 ;;
+  404) return 1 ;;
+  *) fail "$REPO answers $status for $1//$2" ;;
+  esac
+}
+version=$(sed -nE 's/^runtime-version: *"?([^"]*)"?$/\1/p' "$manifest")
+sdk=$(sed -n 's/^sdk: *//p' "$manifest")
+if [[ $sdk == org.freedesktop.Sdk ]]; then
+  base=$version
+else
+  # The commit of the SDK holds its metadata, a key file, which names the versions of the Freedesktop SDK that its extensions may have.
+  commit=$(curl -fsS "$REPO/refs/heads/runtime/$sdk/$ARCH/$version") || fail "Flathub has no $sdk//$version"
+  base=$(curl -fsS "$REPO/objects/${commit:0:2}/${commit:2}.commit" | tr -c '[:print:]\n' '\n' |
+    awk '/^\[Extension org\.freedesktop\.Sdk\.Extension\]$/ { p = 1; next } /^\[/ { p = 0 } p && /^versions? *=/ { sub(/^[^=]*= */, ""); gsub(/;/, "\n"); print }' |
+    sort -V | tail -n 1)
+  [[ -n $base ]] || fail "the metadata of $sdk//$version names no version of the Freedesktop SDK for its extensions"
+fi
+for extension in "${versioned[@]}"; do
+  name=${extension%%[0-9]*} number=${extension#"${extension%%[0-9]*}"}
+  # The newest number that Flathub has for the base, looking past gaps of a few, as from openjdk17 to openjdk21.
+  newest='' misses=0 n=$number
+  while ((misses < 5)); do
+    if has "org.freedesktop.Sdk.Extension.$name$n" "$base"; then newest=$n misses=0; else misses=$((misses + 1)); fi
+    n=$((n + 1))
+  done
+  if [[ -z $newest ]]; then
+    log W "Flathub has no $name$number or newer for the Freedesktop SDK $base (hint: CI fails to build the Flatpak until it has; choose another extension, or wait)"
+  elif ((newest == number)); then
+    log I "the Flatpak builds with $name$number, the newest for the Freedesktop SDK $base, already"
+  else
+    # The identifier of the extension, and the folder where it mounts, such as /usr/lib/sdk/llvm21/bin.
+    sed -i -E "s#(Sdk\.Extension\.|/usr/lib/sdk/)$name$number\b#\1$name$newest#g" "$manifest"
+    log I "the Flatpak builds with $name$newest, not $name$number, the newest for the Freedesktop SDK $base"
+  fi
+done

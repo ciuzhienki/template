@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Writes packaging/flatpak/cargo-sources.json, the crates of the Cargo.lock of the upstream project at UPSTREAM_REF of upstream.env, which flatpak-builder unpacks to build without network. flatpak-cargo-generator.py of flatpak-builder-tools lists them, which `uv` runs with the packages it needs.
+#
+# usage: update/crates
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" update/crates "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 0)) || fail "takes no arguments (usage: update/crates)"
+for tool in curl git uv; do
+  command -v "$tool" >/dev/null || fail "$tool not found"
+done
+cd "$ROOT"
+# It sets the UPSTREAM_ variables alone.
+# shellcheck source=/dev/null
+. ./upstream.env
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+git clone --quiet --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_URL" "$work/repo"
+curl -fsSL -o "$work/flatpak-cargo-generator.py" \
+  https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+uv run --quiet "$work/flatpak-cargo-generator.py" "$work/repo/Cargo.lock" -o packaging/flatpak/cargo-sources.json

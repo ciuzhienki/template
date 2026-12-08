@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# region TEMPLATE MANAGED
+# endregion
+# Builds the upstream project for Windows from its source in <source>, at UPSTREAM_REF of upstream.env, and packs it into dist/: an MSI from the WiX source in packaging/windows/, <name>.wxs, and the bare executable, as <name>-<version>-<arch>.exe, where <name> is the package of Cargo.toml that builds <name>.exe, and <arch> the architecture that Rust builds for, such as x64 or arm64. It runs in Git Bash, with Rust and the .NET SDK, for WiX, which it installs and whose Open Source Maintenance Fee agreement it accepts (https://wixtoolset.org/osmf/).
+#
+# usage: package/windows <source>
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" package/windows "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 1)) || fail "usage: package/windows <source>"
+source=$(cd "$1" && pwd)
+for tool in cargo jq; do
+  command -v "$tool" >/dev/null || fail "$tool not found"
+done
+cd "$ROOT"
+# It sets the UPSTREAM_ variables alone.
+# shellcheck source=/dev/null
+. ./upstream.env
+sources=(packaging/windows/*.wxs)
+[[ ${#sources[@]} == 1 && -f ${sources[0]} ]] || fail "packaging/windows/ holds no WiX source, or more than one"
+wxs=${sources[0]}
+name=$(basename "$wxs" .wxs)
+# A path for the programs of Windows, which do not read those of Git Bash, such as /tmp/x.
+native() {
+  if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi
+}
+
+# A native jq.exe ends its lines with CRLF in Git Bash.
+version=$(cd "$source" && cargo metadata --format-version 1 --no-deps |
+  jq -r --arg name "$name" '.packages[] | select(.name == $name) | .version' | tr -d '\r')
+[[ -n $version ]] || fail "$source has no package $name"
+# A release builds the version of its tag, as the other packages do, before the build takes minutes.
+if [[ $UPSTREAM_REF =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ && ${BASH_REMATCH[1]} != "$version" ]]; then
+  fail "$UPSTREAM_REF of $UPSTREAM_NAME has version $version in its Cargo.toml"
+fi
+(cd "$source" && cargo build --locked --release)
+
+command -v dotnet >/dev/null || fail "dotnet not found"
+command -v wix >/dev/null || {
+  dotnet tool install --global wix
+  PATH=$PATH:$HOME/.dotnet/tools
+}
+wix eula accept "wix$(wix --version | cut -d . -f 1)"
+# The architecture that Rust built for, in the names of Windows, which WiX takes too: x64, arm64, or x86.
+host=$(cd "$source" && rustc -vV | sed -n 's/^host: //p')
+case $host in
+x86_64-*) arch=x64 ;;
+aarch64-*) arch=arm64 ;;
+i686-*) arch=x86 ;;
+*) fail "Rust builds for $host, which Windows names no architecture of" ;;
+esac
+mkdir -p dist
+wix build -arch "$arch" -d "Version=$version" -d "Bin=$(native "$source/target/release/$name.exe")" -d "Source=$(native "$source")" \
+  -o "dist/$name-$version-$arch.msi" "$wxs"
+cp "$source/target/release/$name.exe" "dist/$name-$version-$arch.exe"
+log I "built dist/$name-$version-$arch.msi"

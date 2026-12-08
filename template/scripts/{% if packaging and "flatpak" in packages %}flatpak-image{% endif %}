@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Prints the container image of Flathub for CI that holds the runtime and SDK of the Flatpak manifest in packaging/flatpak/, such as ghcr.io/flathub-infra/flatpak-github-actions:gnome-51 for org.gnome.Platform 51, which CI builds the Flatpak in, and whose tags scripts/update/runtime looks the latest version up in.
+#
+# usage: flatpak-image [-v <version>]
+#   -v  the version of the runtime, in place of runtime-version of the manifest
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$ROOT/scripts/log
+log() { "$LOG" "$1" flatpak-image "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+version=
+while getopts v: option; do
+  case $option in
+  v) version=$OPTARG ;;
+  *) fail "usage: flatpak-image [-v <version>]" ;;
+  esac
+done
+shift $((OPTIND - 1))
+(($# == 0)) || fail "usage: flatpak-image [-v <version>]"
+cd "$ROOT"
+manifests=(packaging/flatpak/*.yml)
+[[ ${#manifests[@]} == 1 && -f ${manifests[0]} ]] || fail "packaging/flatpak/ holds no manifest, or more than one"
+manifest=${manifests[0]}
+runtime=$(sed -n 's/^runtime: *//p' "$manifest")
+[[ -n $version ]] || version=$(sed -nE 's/^runtime-version: *"?([^"]*)"?$/\1/p' "$manifest")
+[[ -n $version ]] || fail "$manifest has no runtime-version (hint: mise run update:runtime)"
+case $runtime in
+org.freedesktop.Platform) series=freedesktop ;;
+org.gnome.Platform) series=gnome ;;
+org.kde.Platform) series=kde ;;
+*) fail "Flathub has no image for CI with the runtime $runtime of $manifest" ;;
+esac
+echo "ghcr.io/flathub-infra/flatpak-github-actions:$series-$version"

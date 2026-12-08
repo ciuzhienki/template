@@ -1,0 +1,17 @@
+# region TEMPLATE MANAGED
+# endregion
+# The Debian package of {{ upstream_title }}, for each release of Debian and Ubuntu that CI builds on, which scripts/package/deb builds from the source of {{ upstream_title }} at UPSTREAM_REF of upstream.env, with the rules beside this file. Build-Depends lists what the build needs of the release, which CI installs; Rust is not among them, since the build takes it from rustup, as the Rust of a release may be too old. Depends comes from the libraries that the binary links. Maintainer is the one of Git when Copier made the project, license.author or user.name <user.email>, which should be the noreply address of GitHub.
+Source: {{ upstream_slug }}
+Section: misc
+Priority: optional
+Maintainer: {{ upstream_owner or upstream_slug }} <{{ (upstream_owner ~ '@users.noreply.github.com') if upstream_host == 'github.com' and upstream_owner else ('packages@' ~ upstream_host) }}>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Homepage: {{ upstream_web }}
+Rules-Requires-Root: no
+
+Package: {{ upstream_slug }}
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: {{ upstream_title }}
+ {{ upstream_title }}.

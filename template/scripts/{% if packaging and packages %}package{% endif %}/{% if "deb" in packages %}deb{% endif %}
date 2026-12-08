@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Builds the Debian package of the upstream project from its source in <source>, at UPSTREAM_REF of upstream.env, into dist/, on the release of Debian or Ubuntu that the package is for. The control and rules of packaging/deb/ become debian/ of the source, beside a changelog of one entry and a copyright with the license of Cargo.toml, and `dpkg-buildpackage` builds the package that control names, whose Depends comes from the libraries that the binary links. As root, as in CI, it first installs the Build-Depends of control with `apt-get build-dep`; otherwise `dpkg-buildpackage` says what is missing. Rust comes from the PATH, such as from rustup, rather than from the release, whose Rust may be too old.
+#
+# The version names the release after a ~, as 0.1.0-1~debian.13~trixie, so that each release has a package of its own, which sorts below the same version without it, and the codename at its end says the suite of the APT repository that scripts/publish-apt puts it in. A branch makes a snapshot, as 0.1.0~20261206git1a2b3c4-1~debian.13~trixie.
+#
+# usage: package/deb <source>
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" package/deb "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 1)) || fail "usage: package/deb <source>"
+source=$(cd "$1" && pwd)
+for tool in cargo jq git dpkg-buildpackage; do
+  command -v "$tool" >/dev/null || fail "$tool not found (hint: apt-get install cargo jq git dpkg-dev debhelper, or Rust with rustup)"
+done
+cd "$ROOT"
+# It sets the UPSTREAM_ variables alone.
+# shellcheck source=/dev/null
+. ./upstream.env
+[[ ${PACKAGE_RELEASE:-} =~ ^[1-9][0-9]*$ ]] || fail "PACKAGE_RELEASE is missing or invalid in upstream.env"
+[[ -f packaging/deb/control && -f packaging/deb/rules ]] || fail "packaging/deb/ lacks control or rules"
+name=$(sed -n 's/^Source: *//p' packaging/deb/control)
+maintainer=$(sed -n 's/^Maintainer: *//p' packaging/deb/control)
+[[ -n $name && -n $maintainer ]] || fail "packaging/deb/control names no Source or no Maintainer"
+# ID, VERSION_ID, and VERSION_CODENAME of the release.
+# shellcheck source=/dev/null
+. /etc/os-release
+[[ ${ID:-} =~ ^(debian|ubuntu)$ && -n ${VERSION_ID:-} && -n ${VERSION_CODENAME:-} ]] ||
+  fail "this is ${PRETTY_NAME:-an unknown system}, not a release of Debian or Ubuntu (hint: build in a container of one)"
+
+# The version and license of the package of control's name, which a workspace may set for every member.
+read -r version license < <(cd "$source" && cargo metadata --format-version 1 --no-deps |
+  jq -r --arg name "$name" '.packages[] | select(.name == $name) | "\(.version) \(.license // "")"') || true
+[[ -n ${version:-} ]] || fail "$source has no package $name in its Cargo.toml"
+if [[ $UPSTREAM_REF =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+  [[ ${BASH_REMATCH[1]} == "$version" ]] || fail "$UPSTREAM_REF of $UPSTREAM_NAME has version $version in its Cargo.toml"
+else
+  version+="~$(git -C "$source" log -1 --date=format:%Y%m%d --format=%cdgit%h)"
+fi
+full=$version-$PACKAGE_RELEASE~$ID.$VERSION_ID~$VERSION_CODENAME
+
+rm -rf "$source/debian"
+mkdir "$source/debian"
+cp packaging/deb/control packaging/deb/rules "$source/debian/"
+chmod +x "$source/debian/rules"
+cat >"$source/debian/changelog" <<EOF
+$name ($full) $VERSION_CODENAME; urgency=medium
+
+  * $UPSTREAM_NAME $UPSTREAM_REF, package release $PACKAGE_RELEASE.
+
+ -- $maintainer  $(date -R)
+EOF
+# The license texts of the source, each line indented and a blank one as a dot, as the format wants.
+{
+  echo "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/"
+  echo "Upstream-Name: $UPSTREAM_NAME"
+  echo "Source: $UPSTREAM_URL"
+  echo
+  echo "Files: *"
+  echo "Copyright: the authors of $UPSTREAM_NAME"
+  echo "License: ${license:-see below}"
+  for file in "$source"/LICENSE* "$source"/COPYING*; do
+    if [[ -f $file ]]; then sed -e 's/^$/./' -e 's/^/ /' "$file"; fi
+  done
+} >"$source/debian/copyright"
+
+if ((EUID == 0)) && command -v apt-get >/dev/null; then
+  (cd "$source" && DEBIAN_FRONTEND=noninteractive apt-get build-dep -y ./ >/dev/null)
+fi
+# No package of the debug symbols, which no repository here publishes.
+export DEB_BUILD_OPTIONS="${DEB_BUILD_OPTIONS:+$DEB_BUILD_OPTIONS }noautodbgsym"
+(cd "$source" && dpkg-buildpackage -b -us -uc)
+mkdir -p dist
+arch=$(dpkg --print-architecture)
+mv "$(dirname "$source")/${name}_${full}_$arch.deb" dist/
+rm -f "$(dirname "$source")/${name}_${full}_$arch".{buildinfo,changes}
+log I "built dist/${name}_${full}_$arch.deb"

@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# The job of scripts/test that renders the template without options: the LICENSE.txt that every commit and release needs, the files of a project without a language, and the scripts that time and log.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+render minimal --data license=none --data github=false
+[[ ! -e $tmp/minimal/src && ! -e $tmp/minimal/LICENSE.txt ]] || fail "minimal: src/ and LICENSE.txt should not exist"
+[[ $(ls -A "$tmp/minimal/docs/style") == general.md ]] ||
+  fail "minimal: docs/style/ should hold general.md alone"
+[[ ! -e $tmp/minimal/scripts/deploy && ! -e $tmp/minimal/scripts/version ]] || fail "minimal: scripts/deploy and scripts/version should not exist, without deploy or languages"
+[[ ! -e $tmp/minimal/upstream.env && ! -e $tmp/minimal/scripts/package && ! -e $tmp/minimal/rpm ]] || fail "minimal: the files of a packaging project should not exist, without the -packaging slug"
+# Vale reads the comments of code as Markdown for the languages of the project alone.
+! grep -qE '^[a-z]+ = md$' "$tmp/minimal/.vale.ini" || fail "minimal: .vale.ini reads the comments of a language that the project lacks as Markdown"
+setup minimal
+# The styles folder of the job, which the run seeded, holds what .vale.ini names, so a second init downloads nothing.
+(cd "$tmp/minimal" && grep -q ' I vale-styles: .* holds the packages and grammars of .vale.ini$' < <(scripts/vale-styles --sync 2>&1)) ||
+  fail "minimal: vale-styles downloads what the styles folder holds"
+# Every commit needs LICENSE.txt, the initial one included, and so does a release, which runs ci, for a commit that skipped the hooks.
+(cd "$tmp/minimal" && git add -A && ! git commit -qm 'chore: initial commit' 2>/dev/null) ||
+  fail "minimal: a first commit without LICENSE.txt must fail"
+echo 'Copyright (c) test' >"$tmp/minimal/LICENSE.txt"
+# lint takes a LICENSE.txt not yet added, so that it runs before the first git add, but the commit needs it.
+(cd "$tmp/minimal" && mise run --quiet lint:license >/dev/null 2>&1 && ! git commit -qm 'chore: initial commit' 2>/dev/null) ||
+  fail "minimal: lint must take a LICENSE.txt not yet added, and a commit without it must fail"
+check minimal .copier-answers.yml .config/mise/conf.d/base.toml .config/vale/accept.txt .rumdl.toml .vale.ini README.md docs/style/general.md scripts/hooks/commit-msg scripts/release \
+  scripts/lint/{docs,links,size,tasks,test-names,vale} scripts/check/template scripts/update/template scripts/log scripts/vale-styles
+[[ ! -e $tmp/minimal/CONTRIBUTING.md ]] || fail "minimal: CONTRIBUTING.md should not exist by default"
+grep -qx 'Open an issue before adding a feature; pull requests are welcome for other changes\.' "$tmp/minimal/README.md" ||
+  fail "minimal: README.md should carry the default contributing text when CONTRIBUTING.md is omitted"
+[[ ! -e $tmp/minimal/scripts/timed && ! -e $tmp/minimal/scripts/elapsed ]] || fail "minimal: scripts/timed and scripts/elapsed are modes of scripts/log"
+# A managed file that the template no longer has, as a script left behind where an update moved it, fails check/template.
+(
+  cd "$tmp/minimal" &&
+    printf '#!/usr/bin/env bash\n# TEMPLATE MANAGED\n' >scripts/lint-old &&
+    ! scripts/check/template 2>"$tmp/stale.log" &&
+    grep -q ' E check/template: scripts/lint-old is managed, but the template at ' "$tmp/stale.log" &&
+    rm scripts/lint-old
+) || fail "minimal: check/template takes a managed file that the template no longer has"
+[[ $("$tmp/minimal/scripts/log" elapsed "$start" $$) =~ ^wall=[0-9]+\.[0-9]s\ cpu=[0-9]+\.[0-9]s$ ]] ||
+  fail "minimal: scripts/log elapsed does not print the times for a log line"
+# log timed keeps the status of a command that fails, warns while one runs past the warning, and ends it at the timeout, with every process that it started, with the status of timeout(1).
+(
+  cd "$tmp/minimal" &&
+    ! scripts/log timed op false 2>/dev/null &&
+    [[ $(LOG_LEVEL=off scripts/log timed op echo ran 2>&1) == ran ]] &&
+    {
+      LOG_LEVEL=info scripts/log timed -w 0.5 -t 1 op sh -c 'sleep 30.17' 2>"$tmp/timed.log"
+      [[ $? == 124 ]]
+    } &&
+    grep -q ' W op: still running' "$tmp/timed.log" &&
+    grep -q ' E op: timed out' "$tmp/timed.log" &&
+    sleep 0.2 &&
+    ! pgrep -fx 'sleep 30.17' >/dev/null
+) || fail "minimal: scripts/log timed does not warn, end the command at the timeout, run it without a line, or keep its status"
+(
+  cd "$tmp/minimal" &&
+    git rm -q LICENSE.txt &&
+    git commit -q --amend --no-edit --no-verify &&
+    ! scripts/release 2>/dev/null
+) || fail "minimal: a release without LICENSE.txt must fail"
+
+# A task of the global configuration of mise must not join a group, but may have another name.
+(
+  cd "$tmp/minimal" &&
+    printf '[tasks."mine:x"]\nrun = "true"\n' >"$tmp/global.toml" &&
+    MISE_GLOBAL_CONFIG_FILE=$tmp/global.toml scripts/lint/tasks &&
+    printf '[tasks."lint:x"]\nrun = "true"\n' >"$tmp/global.toml" &&
+    ! MISE_GLOBAL_CONFIG_FILE=$tmp/global.toml scripts/lint/tasks 2>"$tmp/lint-tasks.log" &&
+    grep -q ' E lint/tasks: lint:x of ' "$tmp/lint-tasks.log" &&
+    cp mise.toml "$tmp/mise.toml" &&
+    printf '\n[tasks."mine:long"]\nrun = ["true", { task = "lint" }, """\ntrue\ntrue\n""", "true", "true"]\n' >>mise.toml &&
+    scripts/lint/tasks &&
+    printf '\n[tasks."mine:longer"]\nrun = ["true", "true", "true", "true", "true", "true"]\n' >>mise.toml &&
+    ! scripts/lint/tasks 2>"$tmp/lint-tasks.log" &&
+    grep -q ' E lint/tasks: mine:longer of mise.toml runs 6 lines of commands, past 5 ' "$tmp/lint-tasks.log" &&
+    cp "$tmp/mise.toml" mise.toml
+) || fail "minimal: lint/tasks takes a global task in a group or a task past five lines, or refuses another"
+
+# LOG_LEVEL leaves out the lines below it, and off leaves out every line.
+log=$tmp/minimal/scripts/log
+[[ -z $(LOG_LEVEL=error "$log" W op x 2>&1) && -n $(LOG_LEVEL=error "$log" E op x 2>&1) && -z $(LOG_LEVEL=off "$log" E op x 2>&1) ]] ||
+  fail "minimal: scripts/log does not follow LOG_LEVEL"
+
+# An update that reaches none of the files of the project, such as a breaking change to the packaging alone, says so, with the command that records the version, which before the first release amends the initial commit. An update of update/template itself, which Copier rewrites while it runs, ends as well.
+before=$(git -C "$tmp/minimal" rev-parse HEAD)
+(
+  git clone -q "$src" "$tmp/src-elsewhere" &&
+    cd "$tmp/src-elsewhere" &&
+    printf '# A change of the packaging alone.\n' >>'template/{% if packaging %}upstream.env{% endif %}.jinja' &&
+    git commit -qam 'feat!: change the packaging alone' &&
+    cd "$tmp/minimal" &&
+    sed -i "s|^_src_path: .*|_src_path: $tmp/src-elsewhere|" .copier-answers.yml &&
+    git commit -qa --amend --no-edit --no-verify &&
+    scripts/update/template --defaults --quiet 2>"$tmp/update-elsewhere.log" &&
+    [[ $(git diff --name-only HEAD) == .copier-answers.yml ]] &&
+    grep -qF 'of the template changes none of the files of the project (hint: git commit -qa --amend --no-edit)' "$tmp/update-elsewhere.log" &&
+    git commit -qa --amend --no-edit --no-verify &&
+    sed -i '2a # A change of the script that runs the update, which shifts what Bash has yet to read.' ../src-elsewhere/template/scripts/update/template &&
+    (cd ../src-elsewhere && git commit -qam 'fix: change a managed file') &&
+    scripts/update/template --defaults --quiet 2>"$tmp/update-elsewhere.log" &&
+    ! grep -q 'changes none of the files' "$tmp/update-elsewhere.log" &&
+    grep -q '^# A change of the script that runs the update' scripts/update/template &&
+    git reset -q --hard "$before" && git clean -qfd
+) || fail "minimal: update/template does not tell an update that changes no file of the project from one that does, or fails when it updates itself $(cat "$tmp/update-elsewhere.log")"
+
+# update:template --recopy renders the template over the project, as after a tag that moved: the regions come from the template, and the lines of the project after each come back, but for a file whose regions changed in number, which it names.
+(
+  git clone -q "$src" "$tmp/src-recopy" &&
+    cd "$tmp/src-recopy" &&
+    sed -i '/^# endregion$/i Zzregion' template/.config/vale/accept.txt &&
+    printf '# region TEMPLATE MANAGED\n# endregion\n' >>template/.rumdl.toml &&
+    git commit -qam 'fix: change a region, and add one' &&
+    cd "$tmp/minimal" &&
+    sed -i "s|^_src_path: .*|_src_path: $tmp/src-recopy|" .copier-answers.yml &&
+    echo Zzproject >>.config/vale/accept.txt &&
+    printf '/zz-project/\n' >>.gitignore &&
+    echo '# A line of the project.' >>.rumdl.toml &&
+    git commit -qa --amend --no-edit --no-verify &&
+    scripts/update/template --recopy --defaults --quiet 2>"$tmp/recopy.log" &&
+    grep -qx Zzregion .config/vale/accept.txt &&
+    grep -qx Zzproject .config/vale/accept.txt &&
+    grep -qx /zz-project/ .gitignore &&
+    ! grep -q 'A line of the project' .rumdl.toml &&
+    grep -q ' W update/template: takes .rumdl.toml from the template alone, ' "$tmp/recopy.log" &&
+    [[ $(git diff --name-only HEAD | sort | tr '\n' ' ') == '.config/vale/accept.txt .copier-answers.yml .rumdl.toml ' ]] &&
+    git reset -q --hard "$before" && git clean -qfd
+) || fail "minimal: update/template --recopy loses the lines of the project outside the regions, or keeps them silently where the regions changed in number $(cat "$tmp/recopy.log")"
+
+# update:template deletes a managed file that the template dropped, but keeps an owned one, which Copier deletes too.
+(
+  git clone -q "$src" "$tmp/src-dropped" &&
+    cd "$tmp/src-dropped" &&
+    git rm -q template/README.md.jinja template/scripts/lint/size &&
+    git commit -qm 'chore: drop an owned and a managed file' &&
+    cd "$tmp/minimal" &&
+    sed -i "s|^_src_path: .*|_src_path: $tmp/src-dropped|" .copier-answers.yml &&
+    git commit -qa --amend --no-edit --no-verify &&
+    scripts/update/template --defaults --quiet 2>"$tmp/update.log" &&
+    [[ -s README.md && ! -e scripts/lint/size ]] &&
+    grep -q ' W update/template: keeps README.md, ' "$tmp/update.log"
+) || fail "minimal: update/template deletes an owned file that the template dropped, or keeps a managed one"
+
+# A project may opt into a separate CONTRIBUTING.md.
+render with-contributing --data license=none --data github=false --data contributing=true
+[[ -f $tmp/with-contributing/CONTRIBUTING.md ]] || fail "minimal: contributing=true should create CONTRIBUTING.md"
+"$tmp/with-contributing/scripts/lint/docs" "$tmp/with-contributing" || fail "minimal: contributing=true fails lint/docs"

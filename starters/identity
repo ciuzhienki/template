@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Prints who holds the copyright of a new project and maintains its packages, as Name <address>: license.author of Git, a key of its own for a holder other than the author of the commits, or else user.name <user.email>. Since the project publishes it, it warns of an address other than the noreply one of GitHub, <ID>+<login>@users.noreply.github.com, which keeps the real one private, as the commits that GitHub makes on the website do.
+#
+# usage: identity
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/../template/scripts" && pwd)/log
+log() { "$LOG" "$1" starters/identity "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 0)) || fail "usage: identity"
+if ! holder=$(git config license.author); then
+  holder=$(git config user.name) || fail "git config user.name is not set (hint: set it, then copy again)"
+  if email=$(git config user.email); then
+    holder="$holder <$email>"
+  fi
+fi
+address=
+[[ ! $holder =~ \<([^>]*)\> ]] || address=${BASH_REMATCH[1]}
+if [[ -n $address && ! $address =~ ^[0-9]+\+[^@]+@users\.noreply\.github\.com$ ]]; then
+  log W "the project publishes $address (hint: git config --global user.email <ID>+<login>@users.noreply.github.com, the ID that gh api user --jq .id prints, and the same in license.author if set)"
+fi
+echo "$holder"

@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Proposes what scripts/update/<change> changed in a pull request, and starts CI on it, since a pull request that the token of a workflow opens starts no workflow: upstream, a release of the upstream project, or runtime, a new version of the Flatpak runtime. It proposes nothing when nothing changed, or when the branch of that change, such as feat/package-v0-2-0, has a pull request already, open or closed; a branch without one, which a run that failed to open it left, it pushes again from this run. It leaves main checked out and clean either way, for the next change. It runs in the Update workflow alone, with `gh` and GH_TOKEN; GitHub lets it open a pull request only with "Allow GitHub Actions to create and approve pull requests" in the settings of Actions.
+#
+# usage: update/propose <change>
+#   change  upstream or runtime
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" update/propose "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 1)) || fail "usage: update/propose upstream|runtime"
+for tool in gh git; do
+  command -v "$tool" >/dev/null || fail "$tool not found"
+done
+# It resets the working tree on every exit, which would lose the work of a clone of a person.
+[[ ${GITHUB_ACTIONS:-} == true ]] || fail "runs in the Update workflow alone, since it resets the working tree (hint: commit the change on a branch of your own)"
+cd "$ROOT"
+git diff --quiet && exit 0
+trap 'git reset -q --hard && git switch -q main' EXIT
+# It sets the UPSTREAM_ variables alone.
+# shellcheck source=/dev/null
+. ./upstream.env
+case $1 in
+upstream)
+  # A branch of the type of its commit, as the commit-msg hook asks of a person who commits on it.
+  branch=feat/package-${UPSTREAM_REF//./-}
+  title="feat: package $UPSTREAM_NAME $UPSTREAM_REF"
+  body="$UPSTREAM_NAME has released $UPSTREAM_REF ($UPSTREAM_URL). Merge once CI passes, then run \`mise run release\` on main, which tags \`$UPSTREAM_REF-$PACKAGE_RELEASE\`, to publish the packages."
+  ;;
+runtime)
+  manifest=$(echo packaging/flatpak/*.yml)
+  runtime=$(sed -n 's/^runtime: *//p' "$manifest")
+  version=$(sed -nE 's/^runtime-version: *"?([^"]*)"?$/\1/p' "$manifest")
+  # The SDK extensions of a version of their own, such as llvm21, which scripts/update/runtime moves with the runtime, name the change too.
+  extensions=$(sed -nE 's/^ *- org\.freedesktop\.Sdk\.Extension\.([a-z]+[0-9]+)$/\1/p' "$manifest" | paste -sd -)
+  branch=build/runtime-${version//./-}${extensions:+-$extensions}
+  title="build: build the Flatpak on $runtime $version${extensions:+, with ${extensions//-/, }}"
+  body="Flathub has $runtime $version${extensions:+, and ${extensions//-/, } for it}. Merge once CI builds the Flatpak on it."
+  ;;
+*) fail "no change $1 (hint: upstream or runtime)" ;;
+esac
+if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+  if [[ -n $(gh pr list --head "$branch" --state all --json number --jq '.[].number') ]]; then
+    log I "$branch has a pull request already"
+    exit 0
+  fi
+  log I "$branch has no pull request, which a run that failed to open it left: proposes it again"
+fi
+# -C, since a run that failed to open the pull request may have left the branch here too.
+git switch -q -C "$branch"
+git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qam "$title"
+git push -q --force origin "$branch"
+gh pr create --head "$branch" --title "$title" --body "$body"
+gh workflow run ci.yml --ref "$branch"
+log I "proposes $branch"

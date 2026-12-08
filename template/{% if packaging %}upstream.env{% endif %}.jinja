@@ -1,0 +1,7 @@
+# region TEMPLATE MANAGED
+# endregion
+# What every package builds of {{ upstream_title }}: its name, its repository URL, what to take of it (the main branch until its first release, then a release tag such as v0.1.0, which `mise run update:upstream` sets), and the package release number for that version.
+UPSTREAM_NAME='{{ upstream_title }}'
+UPSTREAM_URL={{ upstream_url }}
+UPSTREAM_REF=main
+PACKAGE_RELEASE=1

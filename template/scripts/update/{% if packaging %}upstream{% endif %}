@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Points every package at a release of the upstream project: UPSTREAM_REF and PACKAGE_RELEASE of upstream.env, and where present, the Flatpak manifest with its crates; the RPM spec takes them from scripts/package/srpm. Without a tag, it takes the latest release, and changes nothing when the packages build it already, or when the upstream project has no release yet. A release of an upstream project on GitHub is one that its CI published, neither a draft nor a prerelease, so that a tag whose CI failed waits for its release; elsewhere, it is the latest tag of a version.
+#
+# usage: update/upstream [<tag>]
+#   tag  the tag of a release of the upstream project, such as v0.1.0
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+SELF=$ROOT/scripts/update/upstream
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" update/upstream "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+# Prints the lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$SELF" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+(($# <= 1)) || usage
+for tool in curl git jq; do
+  command -v "$tool" >/dev/null || fail "$tool not found"
+done
+cd "$ROOT"
+# It sets the UPSTREAM_ variables alone.
+# shellcheck source=/dev/null
+. ./upstream.env
+shopt -s nullglob
+manifests=(packaging/flatpak/*.yml)
+shopt -u nullglob
+((${#manifests[@]} <= 1)) || fail "packaging/flatpak/ holds more than one manifest"
+
+# The tags of the releases of the upstream project, one on each line.
+releases() {
+  if [[ $UPSTREAM_URL =~ ^(https://|ssh://git@|git@)github\.com[:/]([^/]+)/([^/]+)$ ]]; then
+    local repo=${BASH_REMATCH[2]}/${BASH_REMATCH[3]%.git}
+    # Without a token, the API allows few requests from one address, which runners share; curl reads the header from standard input, so the token stays out of the process list. The Update workflow gives GH_TOKEN.
+    local token=${GITHUB_TOKEN:-${GH_TOKEN:-}}
+    printf '%s\n' "${token:+"Authorization: Bearer $token"}" |
+      curl -fsSL -H 'Accept: application/vnd.github+json' -H @- "https://api.github.com/repos/$repo/releases?per_page=100" |
+      jq -r '.[] | select((.draft or .prerelease) | not) | .tag_name'
+  else
+    git ls-remote --tags "$UPSTREAM_URL" 'refs/tags/v*' | sed -E 's#.*refs/tags/##'
+  fi
+}
+
+tag=${1:-}
+if [[ -z $tag ]]; then
+  list=$(releases) || fail "cannot list the releases of $UPSTREAM_URL (hint: check the network; on GitHub, set GITHUB_TOKEN for a higher limit of requests)"
+  tag=$(sed -nE '/^v[0-9]+\.[0-9]+\.[0-9]+$/p' <<<"$list" | sort -V | tail -n 1)
+  if [[ -z $tag ]]; then
+    log I "$UPSTREAM_NAME has no release yet"
+    exit 0
+  fi
+  if [[ $tag == "$UPSTREAM_REF" ]]; then
+    log I "the packages build $tag, the latest release, already"
+    exit 0
+  fi
+fi
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "not the tag of a release: $tag"
+# The commit of the tag: the line of `^{}` of an annotated tag, which sorts last, or else the tag's own.
+commit=$(git ls-remote "$UPSTREAM_URL" "refs/tags/$tag" "refs/tags/$tag^{}" |
+  sort -k 2 | tail -n 1 | cut -f 1)
+[[ -n $commit ]] || fail "$UPSTREAM_URL has no tag $tag"
+
+sed -i -e "s/^UPSTREAM_REF=.*/UPSTREAM_REF=$tag/" -e 's/^PACKAGE_RELEASE=.*/PACKAGE_RELEASE=1/' upstream.env
+if ((${#manifests[@]} == 1)); then
+  # The lines after the address of the upstream project that say what to take of it: a branch, or a tag and its commit.
+  manifest=${manifests[0]}
+  awk -v url="$UPSTREAM_URL" -v tag="$tag" -v commit="$commit" '
+    after && /^ +(branch|tag|commit):/ { next }
+    { after = 0; print }
+    $1 == "url:" && $2 == url {
+      indent = $0; sub(/[^ ].*/, "", indent)
+      print indent "tag: " tag; print indent "commit: " commit
+      after = 1
+    }' "$manifest" >"$manifest.new"
+  mv "$manifest.new" "$manifest"
+  grep -q "^ *commit: $commit$" "$manifest" || fail "found no source of $UPSTREAM_URL in $manifest"
+  scripts/update/crates
+fi
+log I "the packages build $tag, at $commit"

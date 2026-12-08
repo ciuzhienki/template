@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Builds the Flatpak of the manifest in packaging/flatpak/ into dist/<name>-<arch>.flatpak, after the last part of its app ID and the architecture that it builds for, such as demo_app-x86_64.flatpak, a bundle that installs with the runtime from Flathub. flatpak-builder takes the runtime and SDK from Flathub where they are missing, and keeps what it built of each module in .flatpak-builder/, where a later build starts. It installs into the system as root, as in CI, and for the user otherwise. In a container or CI, where flatpak-builder cannot mount the FUSE file system with which it shares files between builds, even where /dev/fuse shows, it copies them instead. Before the build and after it, `flatpak-builder-lint` checks the manifest and the build as Flathub checks a submission and every update: the one of the image of CI, or that of org.flatpak.Builder, the Flatpak with which Flathub builds; without either it warns and checks nothing.
+#
+# usage: package/flatpak
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" package/flatpak "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 0)) || fail "takes no arguments (usage: package/flatpak)"
+for tool in flatpak flatpak-builder; do
+  command -v "$tool" >/dev/null || fail "$tool not found"
+done
+cd "$ROOT"
+manifests=(packaging/flatpak/*.yml)
+[[ ${#manifests[@]} == 1 && -f ${manifests[0]} ]] || fail "packaging/flatpak/ holds no manifest, or more than one"
+manifest=${manifests[0]}
+id=$(sed -n 's/^id: *//p' "$manifest")
+[[ -n $id ]] || fail "$manifest has no id"
+
+lint=()
+if command -v flatpak-builder-lint >/dev/null; then
+  lint=(flatpak-builder-lint)
+elif flatpak info org.flatpak.Builder >/dev/null 2>&1; then
+  lint=(flatpak run --command=flatpak-builder-lint org.flatpak.Builder)
+fi
+if ((${#lint[@]})); then
+  # What the build of Flathub alone passes, which mirrors the screenshots to its own server, and the branch of a module, which a release replaces with a tag and its commit. The file is in the project, which the Flatpak of the linter sees, unlike /tmp.
+  exceptions=(appstream-external-screenshot-url appstream-screenshots-not-mirrored-in-ostree)
+  mapfile -t -O 2 exceptions < <(awk '/^ *- name:/ { name = $3 } /^ +branch:/ { print "module-" name "-source-git-branch" }' "$manifest")
+  mkdir -p .flatpak-builder
+  printf '{"%s": [%s]}\n' "$id" "$(printf '"%s", ' "${exceptions[@]}" | sed 's/, $//')" >.flatpak-builder/lint-exceptions.json
+  lint+=(--exceptions --user-exceptions .flatpak-builder/lint-exceptions.json)
+  # Annotations on the page of the run, in GitHub Actions.
+  [[ -z ${GITHUB_ACTIONS:-} ]] || lint+=(--gha-format)
+  "${lint[@]}" manifest "$manifest" || fail "$manifest fails the linter of Flathub, which prints why above"
+else
+  log W "flatpak-builder-lint not found, so nothing checks the Flatpak as Flathub does (hint: flatpak install flathub org.flatpak.Builder)"
+fi
+
+FLATHUB=https://dl.flathub.org/repo/flathub.flatpakrepo
+installation=()
+((EUID == 0)) || installation=(--user)
+fuse=()
+[[ ! -e /.dockerenv && ! -e /run/.containerenv && -z ${CI:-} ]] || fuse=(--disable-rofiles-fuse)
+flatpak remote-add "${installation[@]}" --if-not-exists flathub "$FLATHUB"
+flatpak-builder "${installation[@]}" "${fuse[@]}" --install-deps-from=flathub --force-clean --ccache \
+  --repo=repo build "$manifest"
+((! ${#lint[@]})) || "${lint[@]}" repo repo || fail "the build of $manifest fails the linter of Flathub, which prints why above"
+mkdir -p dist
+flatpak build-bundle --runtime-repo="$FLATHUB" repo "dist/${id##*.}-$(flatpak --default-arch).flatpak" "$id"

@@ -1,0 +1,14 @@
+# region TEMPLATE MANAGED
+# `clang-tidy` uses this file. The project owns it outside this region.
+WarningsAsErrors: "*"
+HeaderFilterRegex: '^(src|include)/.*'
+# endregion
+
+Checks:
+  # region TEMPLATE MANAGED
+  - "-*"
+  - "clang-analyzer-*"
+  - "bugprone-*"
+  - "performance-*"
+  - "portability-*"
+  # endregion

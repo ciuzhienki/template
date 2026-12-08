@@ -1,0 +1,16 @@
+#!/usr/bin/make -f
+# region TEMPLATE MANAGED
+# endregion
+# How the Debian package of {{ upstream_title }} builds, for debian/rules of its source, where scripts/package/deb puts it. `dh` does the rest: it strips the binary, and writes Depends from the libraries that it links.
+%:
+	dh $@
+
+# Cargo, from rustup rather than the release, builds with the crates of Cargo.lock.
+override_dh_auto_build:
+	cargo build --locked --release
+
+override_dh_auto_install:
+	install -Dm0755 target/release/{{ upstream_slug }} debian/{{ upstream_slug }}/usr/bin/{{ upstream_slug }}
+
+# No Makefile to test or clean with, and no debug information to compress, which dwz takes badly from Rust.
+override_dh_auto_test override_dh_auto_clean override_dh_dwz:

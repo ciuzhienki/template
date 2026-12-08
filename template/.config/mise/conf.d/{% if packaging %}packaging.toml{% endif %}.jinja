@@ -1,0 +1,53 @@
+# TEMPLATE MANAGED
+[tools]
+# update/upstream reads with jq the JSON of the releases of an upstream project on GitHub, and the scripts of the packages that which cargo metadata prints of it.
+jq = "latest"
+
+# Packaging, which is no group, so that `mise run ci` builds no package: CI runs each task in a job of its own.
+{% if "rpm" in packages %}
+[tasks."package:srpm"]
+description = "Make the source RPM of the spec in packaging/rpm/ in dist/, which rpmbuild --rebuild builds, as Copr does"
+run = "scripts/package/srpm"
+
+{% endif %}
+{% if "deb" in packages %}
+[tasks."package:deb"]
+description = "Build the Debian package into dist/, on the release of Debian or Ubuntu that it is for, from the source of the upstream project, whose folder follows --"
+run = "scripts/package/deb"
+
+{% endif %}
+{% if "flatpak" in packages %}
+[tasks."package:flatpak"]
+description = "Build the Flatpak of the manifest in packaging/flatpak/ into dist/, with flatpak-builder"
+run = "scripts/package/flatpak"
+
+{% endif %}
+{% if "windows" in packages %}
+[tasks."package:windows"]
+description = "Build the Windows packages into dist/, in Git Bash, from the source of the upstream project, whose folder follows --"
+run = "scripts/package/windows"
+
+{% endif %}
+[tasks."update:upstream"]
+description = "Point every package at the latest release of the upstream project, or at the tag that follows --"
+run = "scripts/update/upstream"
+{% if "flatpak" in packages %}
+
+[tasks."update:crates"]
+description = "List the crates of UPSTREAM_REF in packaging/flatpak/cargo-sources.json, as a branch, whose crates change with it, needs before a Flatpak build"
+run = "scripts/update/crates"
+
+[tasks."update:runtime"]
+description = "Move the Flatpak manifest to the latest version of its runtime that the container images of Flathub for CI have"
+run = "scripts/update/runtime"
+{% endif %}
+
+[tasks.publish]
+description = "Publish the packages that CI built in dist/ as the release of the tag that follows --, in CI"
+run = "scripts/publish"
+{% if "deb" in packages %}
+
+[tasks."publish:apt"]
+description = "Make the APT repository of the Debian packages that CI built, signed with the key after -k, in CI: -- -k <key> <dir> <site>"
+run = "scripts/publish-apt"
+{% endif %}

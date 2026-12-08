@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Makes in <site> the APT repository of the Debian packages in <dir> and its folders, which scripts/package/deb built, signed with the secret key in <key>, which `sq` reads: a suite for each codename that the versions end in, such as trixie of 0.1.0-1~debian.13~trixie, with the component main, each package in pool/<codename>/, and the certificate of the key, <name>-archive-keyring.asc, which `apt` checks InRelease with. Every suite must hold a package for every architecture, and each only one, so that a gap shows before CI publishes the site, which replaces the whole repository.
+#
+# Users then add the repository, with the codename of their release:
+#   Types: deb
+#   URIs: <address of the site>
+#   Suites: <codename>
+#   Components: main
+#   Signed-By: /etc/apt/keyrings/<name>-archive-keyring.asc
+#
+# With -t, it instead tests <site> on this release, as root, as its users add it: apt checks the signature, with `gpgv` on an older release and with `sqv` on a newer one, each with its policy, and installs the package of control with what it depends on.
+#
+# usage: publish-apt [-k <key>] <dir> <site> | publish-apt -t <site>
+#   -k  the secret key that signs, an OpenPGP key that `gpgv` checks too, as the apt of an older release does: of RFC 4880 (v4), RSA or Ed25519; else APT_SIGNING_KEY holds it, and outside a tag of CI, without either, a key made for the run signs, which tests the repository alone
+#   -t  test <site>
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$ROOT/scripts/log
+log() { "$LOG" "$1" publish-apt "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+usage() { fail "usage: publish-apt [-k <key>] <dir> <site> | publish-apt -t <site>"; }
+
+key='' test=0
+while getopts k:t option; do
+  case $option in
+  k) key=$OPTARG ;;
+  t) test=1 ;;
+  *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+name=$(sed -n 's/^Source: *//p' "$ROOT/packaging/deb/control")
+[[ -n $name ]] || fail "packaging/deb/control names no Source"
+
+if ((test)); then
+  (($# == 1)) || usage
+  ((EUID == 0)) || fail "-t adds a source to apt, which needs root"
+  # ID, VERSION_ID, and VERSION_CODENAME of the release.
+  # shellcheck source=/dev/null
+  . /etc/os-release
+  # Where _apt, the user that fetches for apt, can read it.
+  rm -rf /srv/apt
+  cp -R "$1" /srv/apt
+  chmod -R a+rX /srv/apt
+  printf 'Types: deb\nURIs: file:/srv/apt\nSuites: %s\nComponents: main\nSigned-By: %s\n' \
+    "$VERSION_CODENAME" "/srv/apt/$name-archive-keyring.asc" >/etc/apt/sources.list.d/publish-apt-test.sources
+  apt-get update -q --error-on=any
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$name"
+  log I "$VERSION_CODENAME installs $(dpkg-query -W -f '${Version}' "$name") from $1"
+  exit
+fi
+(($# == 2)) || usage
+for tool in apt-ftparchive dpkg-deb sq gzip; do
+  command -v "$tool" >/dev/null || fail "$tool not found (hint: apt-get install apt-utils sq)"
+done
+if [[ -z $key ]]; then
+  key=$(mktemp)
+  trap 'rm -f "$key" "$key.rev"' EXIT
+  if [[ -n ${APT_SIGNING_KEY:-} ]]; then
+    printf '%s\n' "$APT_SIGNING_KEY" >"$key"
+  elif [[ ${GITHUB_REF:-} == refs/tags/* || -z ${CI:-} ]]; then
+    fail "nothing signs the repository (hint: -k <key>, or APT_SIGNING_KEY, a secret of the repository for a release)"
+  else
+    rm "$key"
+    sq key generate --own-key --name "CI of ${GITHUB_REPOSITORY:-the repository}" --profile rfc4880 --cipher-suite rsa4k \
+      --without-password --cannot-encrypt --cannot-authenticate --expiration 1d --output "$key" --rev-cert "$key.rev" 2>/dev/null
+  fi
+fi
+[[ -f $key ]] || fail "$key is not a file"
+key=$(cd "$(dirname "$key")" && pwd)/${key##*/}
+dir=$(cd "$1" && pwd)
+mkdir -p "$2"
+site=$(cd "$2" && pwd)
+# It sets the UPSTREAM_ variables alone.
+# shellcheck source=/dev/null
+. "$ROOT/upstream.env"
+
+mapfile -t debs < <(find "$dir" -name '*.deb' -type f | sort)
+((${#debs[@]})) || fail "$dir holds no Debian package"
+rm -rf "$site/dists" "$site/pool"
+declare -A seen=()
+codenames=() arches=()
+for deb in "${debs[@]}"; do
+  version=$(dpkg-deb -f "$deb" Version)
+  arch=$(dpkg-deb -f "$deb" Architecture)
+  [[ $version == *~*.*~* ]] || fail "${deb##*/} has version $version, which names no release (hint: build it with scripts/package/deb)"
+  codename=${version##*~}
+  [[ -z ${seen["$codename/$arch"]:-} ]] || fail "${deb##*/} and ${seen["$codename/$arch"]} are both for $codename on $arch"
+  seen["$codename/$arch"]=${deb##*/}
+  [[ " ${codenames[*]} " == *" $codename "* ]] || codenames+=("$codename")
+  [[ " ${arches[*]} " == *" $arch "* ]] || arches+=("$arch")
+  mkdir -p "$site/pool/$codename"
+  cp "$deb" "$site/pool/$codename/"
+done
+for codename in "${codenames[@]}"; do
+  for arch in "${arches[@]}"; do
+    [[ -n ${seen["$codename/$arch"]:-} ]] || fail "$dir has packages for $arch, but none for $codename on $arch"
+  done
+done
+
+for codename in "${codenames[@]}"; do
+  suite=$site/dists/$codename
+  for arch in "${arches[@]}"; do
+    mkdir -p "$suite/main/binary-$arch"
+    (cd "$site" && apt-ftparchive --arch "$arch" packages "pool/$codename") >"$suite/main/binary-$arch/Packages"
+    gzip -9kn "$suite/main/binary-$arch/Packages"
+  done
+  # Written beside the suite, so that it lists none of its own files.
+  (cd "$suite" && apt-ftparchive \
+    -o APT::FTPArchive::Release::Origin="$UPSTREAM_NAME" \
+    -o APT::FTPArchive::Release::Label="$UPSTREAM_NAME" \
+    -o APT::FTPArchive::Release::Suite="$codename" \
+    -o APT::FTPArchive::Release::Codename="$codename" \
+    -o APT::FTPArchive::Release::Architectures="${arches[*]}" \
+    -o APT::FTPArchive::Release::Components=main \
+    -o APT::FTPArchive::Release::Description="The packages of $UPSTREAM_NAME" \
+    release .) >"$site/dists/$codename.Release"
+  mv "$site/dists/$codename.Release" "$suite/Release"
+  sq sign --signer-file "$key" --cleartext --output "$suite/InRelease" "$suite/Release"
+done
+# The certificate alone, without the secret key.
+rm -f "$site/$name-archive-keyring.asc"
+sq key delete --cert-file "$key" --output "$site/$name-archive-keyring.asc"
+log I "signed ${codenames[*]} for ${arches[*]} in $site"

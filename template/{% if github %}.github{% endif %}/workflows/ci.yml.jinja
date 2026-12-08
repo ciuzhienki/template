@@ -1,0 +1,80 @@
+# region TEMPLATE MANAGED
+# endregion
+{% if packaging and packages %}
+# Runs `mise run ci`, and builds every package of {{ upstream_title }} at UPSTREAM_REF of upstream.env with packages.yml: on every change, every week, since a new runtime or the main branch of {{ upstream_title }} can break a build, and when the Update workflow starts it. For a tag such as v0.1.0-1, it then publishes the packages with release.yml; that run restores no cache, so a release builds from nothing.
+{% endif %}
+name: CI
+
+on:
+  push:
+    branches: [main]
+{% if packaging and packages %}
+    tags: ["v*"]
+{% endif %}
+  pull_request:
+{% if packaging and packages %}
+  schedule:
+    # A time of its own, from the name of the project (copier.yml).
+    - cron: "{{ 1 + schedule_seed // 1416 % 59 }} {{ schedule_seed // 83544 % 24 }} * * {{ schedule_seed // 2005056 % 7 }}"
+{% endif %}
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: {% raw %}${{ github.workflow }}-${{ github.ref }}{% endraw +%}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+{% if "rust" in languages %}
+    env:
+      # A smaller cache; CI builds each commit once, which incremental builds do not pay for.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: "0"
+{% endif %}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # For check:history.
+          fetch-depth: 0
+{% if "rust" in languages %}
+      - run: |
+          rustup component add clippy rustfmt llvm-tools-preview
+{% if dioxus != "none" %}
+          rustup target add wasm32-unknown-unknown
+{% endif %}
+      - uses: Swatinem/rust-cache@v2
+{% endif %}
+      - uses: jdx/mise-action@v5
+{% if packaging and packages %}
+        with:
+          cache: {% raw %}${{ !startsWith(github.ref, 'refs/tags/') }}{% endraw +%}
+{% endif %}
+      - run: mise run init
+      - run: mise run ci
+{% if packaging and packages %}
+
+  packages:
+    uses: ./.github/workflows/packages.yml
+{% if "deb" in packages %}
+    secrets:
+      APT_SIGNING_KEY: {% raw %}${{ secrets.APT_SIGNING_KEY }}{% endraw +%}
+{% endif %}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, packages]
+    permissions:
+      contents: write
+      id-token: write
+{% if "deb" in packages %}
+      pages: write
+{% endif %}
+    uses: ./.github/workflows/release.yml
+    secrets:
+      COPR_WEBHOOK: {% raw %}${{ secrets.COPR_WEBHOOK }}{% endraw +%}
+{% endif %}

@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Creates the Rust package of a new project with cargo init, which writes the latest edition that the installed toolchain supports, and denies the Clippy lints of code that panics or drops an error. A Dioxus app also gets the latest dioxus crate, the features of its platform, and a first component; a full-stack one also refuses a release build with both features, whose server breaks hydration.
+#
+# usage: rust <name> <none|web|fullstack>
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/../template/scripts" && pwd)/log
+log() { "$LOG" "$1" starters/rust "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 2)) || fail "usage: rust <name> <none|web|fullstack>"
+# A project that the template is applied to owns its manifest, as it does the files of _skip_if_exists.
+if [[ -e Cargo.toml ]]; then
+  if [[ $2 == none ]]; then
+    log W "keeps the existing Cargo.toml and src/main.rs"
+  else
+    log W "keeps the existing Cargo.toml and src/main.rs (hint: verify dioxus features and run mise run check:dioxus)"
+  fi
+  exit 0
+fi
+main=0
+[[ ! -e src/main.rs ]] || main=1
+command -v cargo >/dev/null || fail "cargo not found (hint: install Rust with rustup)"
+cargo init --quiet --vcs none --name "$1"
+# A panic stops the program where a message could say what went wrong; .clippy.toml lets tests panic.
+cat >>Cargo.toml <<'EOF'
+
+[lints.clippy]
+expect_used = "deny"
+indexing_slicing = "deny"
+let_underscore_must_use = "deny"
+panic = "deny"
+string_slice = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+EOF
+
+guard=''
+case $2 in
+none) exit 0 ;;
+web)
+  features='default = ["web"]
+web = ["dioxus/web"]'
+  ;;
+fullstack)
+  features='default = []
+web = ["dioxus/web", "dioxus/fullstack"]
+server = ["dioxus/server", "dioxus/fullstack"]'
+  # The backticks are Rust text, not a command.
+  # shellcheck disable=SC2016
+  guard='// A server with the web feature too sends no hydration data, so that no page responds to a click or a key. Debug builds may have both, as an editor that checks with every feature does.
+#[cfg(all(feature = "server", feature = "web", not(debug_assertions)))]
+compile_error!(
+    "a release build with both the server and the web features (hint: give dx `@server --renderer server`)"
+);
+
+'
+  ;;
+*) fail "unknown Dioxus platform '$2'" ;;
+esac
+cargo add --quiet dioxus
+printf '\n[features]\n%s\n' "$features" >>Cargo.toml
+if ((main)); then
+  log W "keeps the existing src/main.rs"
+  exit 0
+fi
+{
+  printf 'use dioxus::prelude::*;\n\n%s' "$guard"
+  cat <<'EOF'
+fn main() {
+    dioxus::launch(App);
+}
+
+#[component]
+fn App() -> Element {
+    rsx! {
+        "Hello, world!"
+    }
+}
+EOF
+} >src/main.rs

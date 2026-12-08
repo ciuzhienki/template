@@ -1,0 +1,4 @@
+# region TEMPLATE MANAGED
+# The crates of the Cargo.lock of the upstream project, which scripts/update/crates writes, and which lint:size leaves out.
+packaging/flatpak/cargo-sources.json linguist-generated
+# endregion

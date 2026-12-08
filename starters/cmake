@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Creates CMakeLists.txt, CMakePresets.json, and the first sources for a new project: the minimum version and the newest preset schema are those of the installed CMake, the C++ standard is the newest that the compiler supports, and the tests use the latest Catch2 3 release, fetched by CMake. The dev preset turns on SANITIZE, which builds with AddressSanitizer and UndefinedBehaviorSanitizer of GCC or Clang, so the tests stop at the first memory error or undefined behavior.
+#
+# usage: cmake <name>
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/../template/scripts" && pwd)/log
+log() { "$LOG" "$1" starters/cmake "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 1)) || fail "usage: cmake <name>"
+# A project that the template is applied to owns its manifests, as it does the files of _skip_if_exists; it gets neither when it has one.
+if [[ -e CMakeLists.txt || -e CMakePresets.json ]]; then
+  log W "keeps the CMakeLists.txt or CMakePresets.json that exists, and writes neither (hint: the tasks of cpp.toml need the dev presets)"
+  exit 0
+fi
+has_cmake=0
+if command -v cmake >/dev/null; then
+  version=$(cmake --version | sed -En '1s/^cmake version ([0-9]+\.[0-9]+).*/\1/p')
+  if [[ -n $version ]]; then
+    printf '%s\n' 3.30 "$version" | sort -VC ||
+      fail "cmake $version is older than 3.30 (hint: upgrade CMake for CMAKE_CXX_STANDARD_LATEST)"
+    has_cmake=1
+  fi
+fi
+if ((! has_cmake)); then
+  version=3.30
+  log W "cannot detect CMake version; defaulting CMakeLists.txt to $version and preset schema 8"
+fi
+catch2=$(git ls-remote --tags --refs https://github.com/catchorg/Catch2.git 'v3*' 2>/dev/null | sed 's#.*/##' | grep -E '^v3\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+if [[ -z $catch2 ]]; then
+  catch2=v3.8.0
+  log W "cannot read the releases of Catch2; defaulting to $catch2 (hint: update GIT_TAG in CMakeLists.txt when online)"
+fi
+
+cat >CMakeLists.txt <<EOF
+cmake_minimum_required(VERSION $version)
+project($1 VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD \${CMAKE_CXX_STANDARD_LATEST})
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Before every target, so that the fetched Catch2 gets the sanitizers too.
+option(SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+if(SANITIZE)
+  include(CheckCXXSourceCompiles)
+  set(CMAKE_REQUIRED_FLAGS "-fsanitize=address,undefined")
+  set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=address,undefined")
+  check_cxx_source_compiles("int main() { return 0; }" HAVE_SANITIZERS)
+  unset(CMAKE_REQUIRED_FLAGS)
+  unset(CMAKE_REQUIRED_LINK_OPTIONS)
+  if(NOT HAVE_SANITIZERS)
+    message(FATAL_ERROR "the sanitizers do not link (hint: install the libasan and libubsan of the compiler, or configure with -DSANITIZE=OFF)")
+  endif()
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+add_executable(\${PROJECT_NAME} src/main.cpp)
+
+include(FetchContent)
+FetchContent_Declare(
+  Catch2
+  GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+  GIT_TAG $catch2
+  GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(Catch2)
+list(APPEND CMAKE_MODULE_PATH \${catch2_SOURCE_DIR}/extras)
+include(Catch)
+
+enable_testing()
+add_executable(tests src/main.test.cpp)
+target_link_libraries(tests PRIVATE Catch2::Catch2WithMain)
+catch_discover_tests(tests)
+EOF
+
+mkdir -p src
+[[ -e src/main.cpp ]] || printf 'int main() { return 0; }\n' >src/main.cpp
+[[ -e src/main.test.cpp ]] || cat >src/main.test.cpp <<'CPP'
+#include <catch2/catch_test_macros.hpp>
+
+TEST_CASE("the tests build against Catch2") { REQUIRE(true); }
+CPP
+# CMake tells its newest preset schema only by refusing a newer one.
+presets() {
+  cat <<EOF
+{
+  "version": $1,
+  "configurePresets": [
+    {
+      "name": "dev",
+      "generator": "Ninja",
+      "binaryDir": "\${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "SANITIZE": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
+EOF
+}
+if ((! has_cmake)); then
+  presets 8 >CMakePresets.json
+  exit 0
+fi
+for ((schema = 20; schema >= 6; schema--)); do
+  presets "$schema" >CMakePresets.json
+  cmake --list-presets >/dev/null 2>&1 && exit 0
+done
+rm -f CMakePresets.json
+fail "cmake accepts no preset schema from 6 to 20"

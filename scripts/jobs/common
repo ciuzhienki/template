@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# The functions that the jobs of scripts/test share, each job a script of its own, named after the project that it renders; scripts/test sets the variables that they read: tmp, src, and start.
+# shellcheck disable=SC2329 # The jobs call them.
+
+LOG=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../template/scripts" && pwd)/log
+log() { "$LOG" "$1" test "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+# Starts a job: its output goes to the log of the job, and the time it ends to a file, from which scripts/test keeps the time of a job that passed.
+begin() {
+  tmp=${tmp:?run the job through scripts/test} src=${src:?run the job through scripts/test} start=${start:?run the job through scripts/test}
+  name=$(basename "$0")
+  # Isolate each parallel job's default Vale styles directory so concurrent `vale sync` runs never race.
+  export VALE_STYLES_PATH=$tmp/vale-$name
+  if [[ -d ${vale_cache:-} ]]; then
+    cp -a "$vale_cache" "$VALE_STYLES_PATH"
+  else
+    mkdir -p "$VALE_STYLES_PATH"
+  fi
+  exec >"$tmp/$name.log" 2>&1
+  trap 'echo "$EPOCHREALTIME" >"$tmp/$name.end"' EXIT
+}
+
+# Names each build wrapper that the environment sets, which every build of the projects goes through, and whose daemon, such as the server of sccache, is not in the CPU time.
+wrappers() {
+  local var
+  for var in CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER; do
+    [[ -z ${!var:-} ]] || log I "$1: builds through $var=${!var}, whose daemon is not in cpu"
+  done
+}
+
+# Renders the template into $tmp/<name> with the given --data arguments.
+render() {
+  local name=$1
+  shift
+  copier copy --trust --defaults --quiet --data 'project_name=Demo App' "$@" "$src" "$tmp/$name"
+}
+
+# Runs the step that copier.yml gives first after a copy, which downloads the Vale styles.
+setup() {
+  (cd "$tmp/$1" && mise run --quiet init >/dev/null) || fail "$1: mise run init fails (hint: check the network)"
+}
+
+# Runs the checks of a rendered project that expects the given files.
+check() {
+  local name=$1 dir=$tmp/$1
+  shift
+  for file in "$@"; do
+    [[ -e $dir/$file ]] || fail "$name: $file is missing"
+  done
+  # Copier keeps the modes of the template, and Git skips a hook that cannot run.
+  while IFS= read -r -d '' file; do
+    [[ -x $file ]] || fail "$name: ${file#"$dir"/} is not executable (hint: git add --chmod=+x its source in template/)"
+  done < <(find "$dir/scripts" -type f -print0)
+  # A subshell tested with || ignores set -e, so the commands are chained. The steps follow copier.yml: the formatters run first, since the tools of the system write the manifests in their own style, and the hooks of the first commit then run lint on every file, a configuration among them; check/template fails on a managed file that the formatters change.
+  (
+    cd "$dir" &&
+      mise run --quiet fmt >/dev/null &&
+      git add -A &&
+      git commit -qm 'chore: initial commit' &&
+      scripts/check/template
+  ) || fail "$name fails its checks, its first commit, or check/template"
+  log I "$name passes"
+}
+
+# Runs test:a11y of a rendered Dioxus app, on its release bundle, when dx, the WebAssembly target, and Chromium are here, and logs why not otherwise. With a probe, the app shows text of too low a contrast, which test:a11y:dev must fail. The log of a failed run goes to the log of the job.
+a11y() {
+  local name=$1 probe=${2:-} dir=$tmp/$1 browser=${CHROME:-} tool
+  for tool in chromium chromium-browser google-chrome-stable google-chrome; do
+    [[ -n $browser ]] || browser=$(command -v "$tool" || true)
+  done
+  if ! command -v dx >/dev/null || [[ -z $browser ]] ||
+    ! rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown; then
+    log W "$name skips test:a11y (hint: install dx, the wasm32-unknown-unknown target, and Chromium)"
+    return
+  fi
+  cache_target "$name"
+  (cd "$dir" && mise run --quiet test:a11y >"$tmp/$name-a11y.log" 2>&1) || {
+    cat "$tmp/$name-a11y.log"
+    fail "$name: test:a11y fails on the first page of the starter"
+  }
+  if [[ -n $probe ]]; then
+    cp "$dir/src/main.rs" "$tmp/$name-main.rs"
+    sed -i 's|"Hello, world!"|p { style: "color: #bbb; background: #fff", "Hello, world!" }|' "$dir/src/main.rs"
+    if (cd "$dir" && mise run --quiet test:a11y:dev >"$tmp/$name-a11y.log" 2>&1) ||
+      ! grep -q '^/, desktop, dark: color-contrast ' "$tmp/$name-a11y.log"; then
+      cat "$tmp/$name-a11y.log"
+      fail "$name: test:a11y:dev passes text of too low a contrast"
+    fi
+    cp "$tmp/$name-main.rs" "$dir/src/main.rs"
+  fi
+  unset CARGO_TARGET_DIR CARGO_INCREMENTAL
+  log I "$name passes test:a11y"
+}
+
+# Points Cargo at a target directory of the job that outlives the run, under the cache of the user: the first build fetches the crates and takes minutes, the next ones seconds. A build adds what it needs beside what is there, so that the directory starts anew once the toolchain changes, whose output nothing reads again, or once it grows past 8 GB, as the crates that the starters take at their latest versions change. The crate of the starter is too small for incremental builds to pay for their space.
+cache_target() {
+  local dir=${XDG_CACHE_HOME:-$HOME/.cache}/template-test/target-$1 toolchain
+  toolchain=$(rustc -vV && dx --version)
+  if [[ -d $dir ]] && [[ $toolchain != "$(cat "$dir/.toolchain" 2>/dev/null)" ||
+    $(du -sm "$dir" | cut -f1) -gt 8192 ]]; then
+    log I "$1: starts its target directory anew, built by another toolchain or past 8 GB"
+    rm -rf "$dir"
+  fi
+  mkdir -p "$dir"
+  printf '%s\n' "$toolchain" >"$dir/.toolchain"
+  export CARGO_TARGET_DIR=$dir CARGO_INCREMENTAL=0
+}

@@ -1,0 +1,6 @@
+# region TEMPLATE MANAGED
+# endregion
+[tools]
+sccache = "latest"
+goreleaser = "latest"
+cosign = "latest"

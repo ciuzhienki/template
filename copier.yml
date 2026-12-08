@@ -1,0 +1,246 @@
+_subdirectory: template
+_min_copier_version: "9.4.0"
+_envops:
+  keep_trailing_newline: true
+  lstrip_blocks: true
+  trim_blocks: true
+# The project owns these files: the template creates them once and never updates them. template/scripts/check/template relies on this to tell them from the files the template manages.
+_skip_if_exists:
+  - .clang-tidy
+  - .clippy.toml
+  - CONTRIBUTING.md
+  - README.md
+  - .github/workflows/ci.yml
+  - biome.jsonc
+  - index.html
+  # The files of a packaging project that scripts/update/upstream rewrites, or that hold what only the packages of one upstream project need.
+  - packaging/flatpak/*.yml
+  - mise.runner.toml
+  - packaging/rpm/*.spec
+  - scripts/package/windows
+  - upstream.env
+  - packaging/windows/*.wxs
+# The manifests come from the tools of the system, so that they have the latest versions it supports; the project owns them. The Git hooks come from `mise run init` instead, which every clone runs.
+_tasks:
+  - "git rev-parse --git-dir >/dev/null 2>&1 || git init -q -b main"
+  - command:
+      ["bash", "{{ _copier_conf.src_path }}/starters/cmake", "{{ package }}"]
+    when: "{{ _copier_operation == 'copy' and 'cpp' in languages }}"
+  - command:
+      [
+        "bash",
+        "{{ _copier_conf.src_path }}/starters/python",
+        "{{ project_slug }}",
+        "{{ description }}",
+      ]
+    when: "{{ _copier_operation == 'copy' and 'python' in languages }}"
+  - command:
+      [
+        "bash",
+        "{{ _copier_conf.src_path }}/starters/rust",
+        "{{ project_slug }}",
+        "{{ dioxus }}",
+      ]
+    when: "{{ _copier_operation == 'copy' and 'rust' in languages }}"
+  - command:
+      ["bash", "{{ _copier_conf.src_path }}/starters/license", "{{ license }}"]
+    when: "{{ _copier_operation == 'copy' and license != 'none' }}"
+  - command: ["bash", "{{ _copier_conf.src_path }}/starters/maintainer"]
+    when: "{{ _copier_operation == 'copy' and packaging and 'deb' in packages }}"
+  # The latest version of the Flatpak runtime, which the template does not hold.
+  - command: ["scripts/update/runtime"]
+    when: "{{ _copier_operation == 'copy' and packaging and 'flatpak' in packages }}"
+
+_message_after_copy: |
+  Next, in {{ _copier_conf.dst_path }}:
+
+    mise trust && mise install
+    mise run init && mise run fmt
+  {% if packaging and "flatpak" in packages %}
+    mise run update:crates
+  {% endif %}
+  {% if license == "none" %}
+    # Add LICENSE.txt, which every commit requires.
+  {% endif %}
+    git add -A && git commit -m 'chore: initial commit'
+
+project_name:
+  type: str
+  help: The title of README.md
+  default: "{{ _copier_conf.dst_path | realpath | basename }}"
+
+project_slug:
+  type: str
+  help: The name of the package, in lowercase kebab-case
+  default: "{{ project_name | lower | replace(' ', '-') | replace('_', '-') }}"
+  validator: "{% if not project_slug | regex_search('^[a-z][a-z0-9]*(-[a-z0-9]+)*$') %}Use lowercase kebab-case{% endif %}"
+
+# The times of the scheduled workflows, which GitHub delays when it is busy, at the start of each hour most: a number from the name of the project, which every update renders the same, so that the projects of the template spread over the hours and the minutes of a day rather than all start at once.
+schedule_seed:
+  type: int
+  default: "{{ (project_slug | hash('sha1'))[:8] | int(base=16) }}"
+  when: false
+
+# A project whose slug ends in -packaging builds the packages of another one, its upstream, such as `ffplayx` for `ffplayx-packaging`, and has no code of its own: Copier neither asks nor stores this.
+packaging:
+  type: bool
+  default: "{{ project_slug.endswith('-packaging') }}"
+  when: false
+
+upstream:
+  type: str
+  help: The Git repository URL of the project that the packages build
+  validator: "{% if not upstream | regex_search('^((https?|ssh|git)://[^\\s/]+/\\S+|[^\\s@]+@[^\\s:]+:\\S+)$') %}Give a Git repository URL{% endif %}"
+  when: "{{ packaging }}"
+
+# The upstream project of a packaging project: its URL (without trailing slash), host, owner (when the path has one), slug, and title (without " Packaging").
+upstream_url:
+  type: str
+  default: "{{ upstream | regex_replace('/+$', '') if packaging else '' }}"
+  when: false
+
+upstream_host:
+  type: str
+  default: "{% if packaging %}{{ (upstream_url.split('://')[1].split('/')[0] if '://' in upstream_url else upstream_url.split(':')[0]).split('@')[-1].split(':')[0] | lower }}{% endif %}"
+  when: false
+
+upstream_path:
+  type: str
+  default: "{% if packaging %}{{ (upstream_url.split('://')[1].split('/', 1)[1] if '://' in upstream_url else upstream_url.split(':', 1)[1]) | regex_replace('\\.git$', '') }}{% endif %}"
+  when: false
+
+upstream_owner:
+  type: str
+  default: "{{ upstream_path.split('/')[0] if packaging and '/' in upstream_path else '' }}"
+  when: false
+
+upstream_slug:
+  type: str
+  default: "{{ upstream_path.split('/')[-1] | lower if packaging else '' }}"
+  when: false
+
+# The web page of the upstream repository, from its URL without .git, or for one of ssh, from its host and path.
+upstream_web:
+  type: str
+  default: "{% if packaging %}{{ upstream_url | regex_replace('\\.git$', '') if upstream_url.startswith(('http://', 'https://')) else 'https://' ~ upstream_host ~ '/' ~ upstream_path }}{% endif %}"
+  when: false
+
+upstream_title:
+  type: str
+  default: "{{ project_name[:-10] if project_name[-10:].lower() in [' packaging', '-packaging'] else project_name }}"
+  when: false
+
+packages:
+  type: str
+  multiselect: true
+  help: The package formats that the project builds
+  choices:
+    RPM: rpm
+    Debian: deb
+    Flatpak: flatpak
+    Windows: windows
+  default: [rpm, deb, flatpak, windows]
+  when: "{{ packaging }}"
+
+app_id:
+  type: str
+  help: The application ID of the Flatpak, in reverse DNS, such as io.github.<owner>.<name> for a project on GitHub
+  default: "{% if packaging and 'flatpak' in packages and '.' in upstream_host %}{% set rdns = 'io.github' if upstream_host == 'github.com' else (upstream_host.split('.') | reverse | join('.')) %}{% set repo = upstream_path.split('/')[-1] | replace('-', '_') %}{{ rdns ~ '.' ~ (upstream_owner | replace('-', '_')) ~ '.' ~ repo if upstream_owner else rdns ~ '.' ~ repo }}{% endif %}"
+  validator: "{% if not app_id | regex_search('^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_-]*){2,}$') %}Give a reverse-DNS ID of at least three parts, such as io.github.owner.name{% endif %}"
+  when: "{{ packaging and 'flatpak' in packages }}"
+
+description:
+  type: str
+  help: One sentence on what the project does, under 120 characters
+  default: "{% if packaging %}This repository builds packages for [{{ upstream_title }}]({{ upstream_web }}).{% endif %}"
+  validator: "{% if description | length >= 120 %}Keep the description under 120 characters{% endif %}"
+  when: "{{ not packaging }}"
+
+languages:
+  type: str
+  multiselect: true
+  help: The languages of the source code; shell scripts are always supported
+  choices:
+    C and C++: cpp
+    Python: python
+    Rust: rust
+  default: []
+  when: "{{ not packaging }}"
+
+dioxus:
+  type: str
+  help: Is the Rust code a Dioxus app, and of which kind?
+  # Quoted, since YAML reads a bare No as false.
+  choices:
+    "No": none
+    A web app: web
+    A fullstack app, with a server: fullstack
+  default: none
+  when: "{{ 'rust' in languages }}"
+
+web:
+  type: bool
+  help: Does the project have a web frontend, or JavaScript or TypeScript code?
+  default: "{{ dioxus != 'none' }}"
+  when: "{{ dioxus == 'none' and not packaging }}"
+
+deploy:
+  type: bool
+  help: Does the project deploy to a server over ssh?
+  default: "{{ dioxus != 'none' }}"
+  when: "{{ not packaging }}"
+
+github:
+  type: bool
+  help: Does the project run CI on GitHub Actions?
+  default: true
+
+license:
+  type: str
+  help: The license, which LICENSE.txt gets from GitHub's license API, with the copyright holder from Git
+  choices:
+    MIT: mit
+    Apache 2.0: apache-2.0
+    BSD 2-Clause: bsd-2-clause
+    BSD 3-Clause: bsd-3-clause
+    Boost 1.0: bsl-1.0
+    CC0 1.0: cc0-1.0
+    EPL 2.0: epl-2.0
+    GPL 2.0: gpl-2.0
+    GPL 3.0: gpl-3.0
+    LGPL 2.1: lgpl-2.1
+    LGPL 3.0: lgpl-3.0
+    AGPL 3.0: agpl-3.0
+    MPL 2.0: mpl-2.0
+    Unlicense: unlicense
+    None, to add LICENSE.txt before the first commit: none
+  default: mit
+
+contributing:
+  type: bool
+  help: Does the project have a separate CONTRIBUTING.md?
+  default: false
+
+pandoc:
+  type: bool
+  help: Does the project convert Markdown with pandoc, such as into formal documents, reports, papers, or the pages of a site?
+  default: false
+  when: "{{ not packaging }}"
+
+# Copier derives these from the answers and neither asks for nor stores them.
+package:
+  type: str
+  default: "{{ project_slug | replace('-', '_') }}"
+  when: false
+
+rust_cross:
+  type: bool
+  help: Whether the project builds Rust for the architecture of the server that it deploys to, which a Dioxus web app has no need of
+  default: "{{ 'rust' in languages and deploy and dioxus != 'web' }}"
+  when: false
+
+versioned:
+  type: bool
+  help: Whether a language has a manifest with a version, which scripts/release sets
+  default: "{{ languages | select('in', ['cpp', 'python', 'rust']) | list | length > 0 }}"
+  when: false

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Publishes the packages in dist/, which CI built, as the release of <tag>, such as v0.1.0-1, that `mise run release` made: the release of the upstream project and the package release that upstream.env names, which the tag must match. The RPM and the Debian packages stay out of it: Copr builds the RPM for every Fedora release and architecture of its project, and the Debian packages go into the APT repository of scripts/publish-apt, each a repository that updates with the system. It names every other file after the version and the package release, as the RPM names itself, such as ffplayx-0.1.0-1.fc45.x86_64.rpm, so that a file of v0.1.0-2 differs in name from that of v0.1.0-1: ffplayx-0.1.0-x64.msi becomes ffplayx-0.1.0-1-x64.msi, and the Flatpak bundle, which names only its architecture, ffplayx-x86_64.flatpak, becomes ffplayx-0.1.0-1-x86_64.flatpak. It publishes them all with `goreleaser`, as .goreleaser.yaml says, and then, if COPR_WEBHOOK holds the webhook of the package in Copr, builds the RPM there from the main branch, which the tag marks.
+#
+# usage: publish <tag>
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$ROOT/scripts/log
+log() { "$LOG" "$1" publish "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 1)) || fail "usage: publish <tag>"
+tag=$1
+cd "$ROOT"
+# It sets the UPSTREAM_ variables alone.
+# shellcheck source=/dev/null
+. ./upstream.env
+[[ $UPSTREAM_REF =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] ||
+  fail "UPSTREAM_REF is $UPSTREAM_REF, not a release tag (hint: mise run update:upstream)"
+version=${BASH_REMATCH[1]}
+[[ ${PACKAGE_RELEASE:-} =~ ^[1-9][0-9]*$ && $tag == "$UPSTREAM_REF-$PACKAGE_RELEASE" ]] ||
+  fail "$tag is not $UPSTREAM_REF-${PACKAGE_RELEASE:-} (hint: mise run update:upstream)"
+command -v goreleaser >/dev/null || fail "goreleaser not found (hint: MISE_ENV=runner mise install)"
+
+# The artifacts of CI keep the folders below dist/ that the jobs wrote them in.
+find dist -mindepth 2 -type f -exec mv -t dist {} +
+find dist -mindepth 1 -type d -empty -delete
+rm -f dist/*.rpm dist/*.deb
+for file in dist/*; do
+  [[ -f $file && $file != *-"$version-$PACKAGE_RELEASE"-* ]] || continue
+  if [[ $file == *-"$version"-* ]]; then
+    mv "$file" "${file/-"$version"-/-"$version-$PACKAGE_RELEASE"-}"
+  elif [[ $file == dist/*-*.flatpak ]]; then
+    mv "$file" "${file%-*}-$version-$PACKAGE_RELEASE-${file##*-}"
+  fi
+done
+notes=$(mktemp)
+trap 'rm -f "$notes"' EXIT
+echo "The packages of [$UPSTREAM_NAME]($UPSTREAM_URL) v$version." >"$notes"
+# .goreleaser.yaml names the release after the upstream project.
+export UPSTREAM_NAME
+goreleaser release --clean --release-notes "$notes"
+[[ -z ${COPR_WEBHOOK:-} ]] || curl -fsS -X POST "$COPR_WEBHOOK"

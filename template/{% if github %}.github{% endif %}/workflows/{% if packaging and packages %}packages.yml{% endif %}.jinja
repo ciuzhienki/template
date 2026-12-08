@@ -1,0 +1,336 @@
+# TEMPLATE MANAGED
+# Builds every package of {{ upstream_title }} at UPSTREAM_REF of upstream.env, each in a job of its own, and keeps each as an artifact of the run, which release.yml publishes: the RPM through Copr, which builds it anew, the Debian packages as an APT repository on GitHub Pages, and the rest as a release; ci.yml calls it. A run for a tag reads no cache, so that a release builds from nothing; every run saves what it built, a failed one too.
+name: Packages
+
+on:
+  workflow_call:
+{% if "deb" in packages %}
+    secrets:
+      APT_SIGNING_KEY:
+        required: false
+{% endif %}
+
+permissions:
+  contents: read
+
+jobs:
+{% if "flatpak" in packages or "rpm" in packages or "deb" in packages %}
+  # What the jobs below run on, named at run time so that no version is written here: the runner of arm64 of the release of Ubuntu that ubuntu-latest runs{% if "deb" in packages %}, and the releases that the Debian packages are for: the stable Debian, the latest Ubuntu LTS of Docker, and the LTS before it{% endif %}.
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      arm: {% raw %}${{ steps.matrix.outputs.arm }}{% endraw +%}
+{% if "deb" in packages %}
+      images: {% raw %}${{ steps.matrix.outputs.images }}{% endraw +%}
+{% endif %}
+    steps:
+      - id: matrix
+        run: |
+          echo "arm=ubuntu-$(. /etc/os-release && echo "$VERSION_ID")-arm" >>"$GITHUB_OUTPUT"
+{% if "deb" in packages %}
+          latest=$(docker run --rm ubuntu:latest sh -c '. /etc/os-release && echo "$VERSION_ID"')
+          echo "images=[\"debian:stable\", \"ubuntu:latest\", \"ubuntu:$((${latest%%.*} - 2)).04\"]" >>"$GITHUB_OUTPUT"
+{% endif %}
+
+{% endif %}
+{% if "flatpak" in packages %}
+  # The container image of Flathub for CI with the runtime and SDK of the manifest.
+  flatpak-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      image: {% raw %}${{ steps.image.outputs.image }}{% endraw +%}
+    steps:
+      - uses: actions/checkout@v7
+      - id: image
+        run: echo "image=$(scripts/flatpak-image)" >>"$GITHUB_OUTPUT"
+
+  flatpak:
+    needs: [matrix, flatpak-image]
+    # One job for each architecture, on a runner of its own, which the scripts name in the package: x86_64 and aarch64. One that fails lets the other finish.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, {% raw %}"${{ needs.matrix.outputs.arm }}"{% endraw %}]
+    runs-on: {% raw %}${{ matrix.runner }}{% endraw +%}
+    # Building in a sandbox needs a privileged container.
+    container:
+      image: {% raw %}${{ needs.flatpak-image.outputs.image }}{% endraw +%}
+      options: --privileged
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # GitHub promises a runner 14 GB of disk, which the image of the runtime and SDK and the build may fill; the tool cache of the runner, which the container mounts at /__t and leaves unused, holds several GB more, in many small files whose deletion takes most of a minute and goes on beside the steps after it.
+      - name: Free the disk of the tool cache
+        run: nohup rm -rf /__t/* </dev/null >/dev/null 2>&1 &
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: uv
+          cache: {% raw %}${{ !startsWith(github.ref, 'refs/tags/') }}{% endraw +%}
+      # The crates of a branch change with it; those of a release, which scripts/update/upstream lists, do not.
+      - name: List the crates of the branch
+        run: |
+          . ./upstream.env
+          [[ $UPSTREAM_REF == v[0-9]* ]] || scripts/update/crates
+      # What `flatpak-builder` downloaded and built of each module.
+      - uses: actions/cache/restore@v6
+        if: {% raw %}${{ !startsWith(github.ref, 'refs/tags/') }}{% endraw +%}
+        with:
+          path: .flatpak-builder
+          key: flatpak-{% raw %}${{ runner.arch }}{% endraw %}-{% raw %}${{ github.sha }}{% endraw +%}
+          restore-keys: flatpak-{% raw %}${{ runner.arch }}{% endraw %}-
+      - run: scripts/package/flatpak
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: .flatpak-builder
+          key: flatpak-{% raw %}${{ runner.arch }}{% endraw %}-{% raw %}${{ github.sha }}{% endraw +%}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flatpak-{% raw %}${{ runner.arch }}{% endraw +%}
+          path: dist/*.flatpak
+{% endif %}
+{% if "rpm" in packages %}
+{% if "flatpak" in packages %}
+
+{% endif %}
+  rpm:
+    needs: matrix
+    # One job for each architecture, as for the Flatpak: x86_64 and aarch64.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, {% raw %}"${{ needs.matrix.outputs.arm }}"{% endraw %}]
+    runs-on: {% raw %}${{ matrix.runner }}{% endraw +%}
+    container: registry.fedoraproject.org/fedora:latest
+    timeout-minutes: 90
+    env:
+      MISE_ENV: runner
+    steps:
+      # GitHub promises a runner 14 GB of disk, which the optimized build with its debug information may fill; the tool cache of the runner, which the container mounts at /__t and leaves unused, holds several GB more, in many small files whose deletion takes most of a minute and goes on beside the steps after it.
+      - name: Free the disk of the tool cache
+        run: nohup rm -rf /__t/* </dev/null >/dev/null 2>&1 &
+      # Some mirrors of Fedora send a package at a few hundred KiB/s, so that a large one takes minutes; `dnf` leaves a mirror that stays below 1 MiB/s for 10 s for the next one.
+      - name: Leave the slow mirrors of dnf
+        run: printf '[main]\nminrate=1M\ntimeout=10\nmax_parallel_downloads=10\n' >/etc/dnf/libdnf5.conf.d/90-ci.conf
+      - name: Install what makes the source RPM
+        run: >-
+          dnf install -y --setopt=install_weak_deps=False cargo git-core jq rpm-build tar xz
+          'dnf5-command(builddep)'
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: sccache
+          cache: {% raw %}${{ !startsWith(github.ref, 'refs/tags/') }}{% endraw +%}
+      - run: scripts/package/srpm -o dist
+      - name: Install what the spec builds with
+        run: dnf builddep -y dist/*.src.rpm
+      # `rpmbuild` compiles everything anew in a fresh folder, which no cache of Cargo can keep; `sccache` keeps what `rustc` compiles in the cache of GitHub Actions instead, each piece on its own, with the tokens that GitHub gives only to an action. A release compiles everything anew, and leaves it for the runs after it.
+      - name: Let sccache use the cache of GitHub Actions
+        uses: actions/github-script@v9
+        with:
+          script: |
+            // What the runner gives an action for the cache service, as it gives it: its address and token, and which protocol it answers, ACTIONS_CACHE_SERVICE_V2 for v2 or ACTIONS_CACHE_URL for v1, as on GitHub Enterprise Server. Without the first, sccache would try v1, find nothing there, and write nothing.
+            for (const name of ['ACTIONS_RESULTS_URL', 'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_CACHE_SERVICE_V2', 'ACTIONS_CACHE_URL']) {
+              if (process.env[name]) core.exportVariable(name, process.env[name]);
+            }
+            core.exportVariable('SCCACHE_GHA_ENABLED', 'on');
+            if (context.ref.startsWith('refs/tags/')) core.exportVariable('SCCACHE_RECACHE', '1');
+      # The same build as that of Copr, from the source RPM alone, which runs `rustc` through `sccache` here.
+      - id: build
+        run: RUSTC_WRAPPER=$(mise which sccache) rpmbuild --rebuild --define "_rpmdir $PWD/dist" dist/*.src.rpm
+      # A write that fails, as to a cache that `sccache` cannot write to, or one that GitHub refuses at too many requests, only counts in the statistics; the warning shows it on the page of the run.
+      - run: |
+          stats=$($(mise which sccache) --show-stats)
+          echo "$stats"
+          errors=$(echo "$stats" | awk '/^Cache write errors/ { print $NF }')
+          [ "${errors:-0}" -eq 0 ] || echo "::warning::sccache failed $errors writes to the cache of GitHub Actions"
+        # After the build, whether it passed or not, but not when a step before it failed, which leaves no `sccache`.
+        if: {% raw %}${{ always() && steps.build.outcome != 'skipped' }}{% endraw +%}
+      # The RPM alone, to try before a release, which publishes none: Copr publishes the packages and the source RPM, which holds every crate.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rpm-{% raw %}${{ runner.arch }}{% endraw +%}
+          path: dist/*/*.rpm
+{% endif %}
+{% if "deb" in packages %}
+{% if "flatpak" in packages or "rpm" in packages %}
+
+{% endif %}
+  deb:
+    needs: matrix
+    # One job for each release of Debian and Ubuntu that the APT repository serves, and each architecture, in a container of that release: a package links the libraries of the release that it builds on. One that fails lets the others finish.
+    strategy:
+      fail-fast: false
+      matrix:
+        image: {% raw %}${{ fromJSON(needs.matrix.outputs.images) }}{% endraw +%}
+        runner: [ubuntu-latest, {% raw %}"${{ needs.matrix.outputs.arm }}"{% endraw %}]
+    runs-on: {% raw %}${{ matrix.runner }}{% endraw +%}
+    container: {% raw %}${{ matrix.image }}{% endraw +%}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      MISE_ENV: runner
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      # GitHub promises a runner 14 GB of disk, which the optimized build may fill; the tool cache of the runner, which the container mounts at /__t and leaves unused, holds several GB more, in many small files whose deletion takes most of a minute and goes on beside the steps after it.
+      - name: Free the disk of the tool cache
+        run: nohup rm -rf /__t/* </dev/null >/dev/null 2>&1 &
+      # The `rustup` of the release, which checks what it downloads, installs the latest Rust, which the release may lack; its folder goes on the PATH as it is. The `rustup` of an older release works only where it installed itself, so it fails once it has installed the toolchain, and the toolchain is what counts.
+      - name: Install what builds the package
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends build-essential ca-certificates curl debhelper dpkg-dev git jq rustup
+          rustup toolchain install stable --profile minimal || [ -x "$(echo "$HOME"/.rustup/toolchains/stable-*/bin/cargo)" ]
+          echo "$HOME"/.rustup/toolchains/stable-*/bin >>"$GITHUB_PATH"
+      - uses: actions/checkout@v7
+      - name: Clone {{ upstream_title }}
+        run: |
+          . ./upstream.env
+          git clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_URL" upstream
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: sccache
+          cache: {% raw %}${{ !startsWith(github.ref, 'refs/tags/') }}{% endraw +%}
+      # As for the RPM: `sccache` keeps what `rustc` compiles in the cache of GitHub Actions, with the tokens that GitHub gives only to an action. A release compiles everything anew, and leaves it for the runs after it.
+      - name: Let sccache use the cache of GitHub Actions
+        uses: actions/github-script@v9
+        with:
+          script: |
+            for (const name of ['ACTIONS_RESULTS_URL', 'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_CACHE_SERVICE_V2', 'ACTIONS_CACHE_URL']) {
+              if (process.env[name]) core.exportVariable(name, process.env[name]);
+            }
+            core.exportVariable('SCCACHE_GHA_ENABLED', 'on');
+            if (context.ref.startsWith('refs/tags/')) core.exportVariable('SCCACHE_RECACHE', '1');
+      - id: build
+        run: RUSTC_WRAPPER=$(mise which sccache) scripts/package/deb upstream
+      - run: |
+          stats=$($(mise which sccache) --show-stats)
+          echo "$stats"
+          errors=$(echo "$stats" | awk '/^Cache write errors/ { print $NF }')
+          [ "${errors:-0}" -eq 0 ] || echo "::warning::sccache failed $errors writes to the cache of GitHub Actions"
+        # After the build, whether it passed or not, but not when a step before it failed, which leaves no `sccache`.
+        if: {% raw %}${{ always() && steps.build.outcome != 'skipped' }}{% endraw +%}
+      # The package installs on its release, with what it depends on.
+      - name: Install the package
+        run: apt-get install -y -q ./dist/*.deb
+      # The index of the job in the matrix names the artifact, since the image, with its colon, cannot.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb-{% raw %}${{ strategy.job-index }}{% endraw +%}
+          path: dist/*.deb
+
+  # The APT repository of every package, signed with APT_SIGNING_KEY, which a tag needs and which release.yml then publishes, or else with a key made for the run, which tests the repository alone. The stable Debian has a `sq` that signs as scripts/publish-apt asks.
+  apt:
+    needs: deb
+    runs-on: ubuntu-latest
+    container: debian:stable
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install what makes the repository
+        run: apt-get update -q && apt-get install -y -q --no-install-recommends apt-utils sq
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: deb-*
+          path: debs
+      - run: scripts/publish-apt debs site
+        env:
+          APT_SIGNING_KEY: {% raw %}${{ secrets.APT_SIGNING_KEY }}{% endraw +%}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apt
+          path: site
+
+  # The repository on each release, as its users add it, which scripts/publish-apt -t tests: apt checks the signature with the policy of the release, and installs the package.
+  apt-check:
+    needs: [matrix, apt]
+    strategy:
+      fail-fast: false
+      matrix:
+        image: {% raw %}${{ fromJSON(needs.matrix.outputs.images) }}{% endraw +%}
+    runs-on: ubuntu-latest
+    container: {% raw %}${{ matrix.image }}{% endraw +%}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: apt
+          path: site
+      - run: scripts/publish-apt -t site
+{% endif %}
+{% if "windows" in packages %}
+{% if "flatpak" in packages or "rpm" in packages or "deb" in packages %}
+
+{% endif %}
+  windows:
+    # One job for each architecture, as for the Flatpak: x64 and arm64.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm]
+    runs-on: {% raw %}${{ matrix.runner }}{% endraw +%}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      MISE_ENV: runner
+    steps:
+      # The runner's Git turns LF into CRLF, which Bash cannot run in scripts/.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: Clone {{ upstream_title }}
+        run: |
+          . ./upstream.env
+          git clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_URL" upstream
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: sccache jq
+          cache: {% raw %}${{ !startsWith(github.ref, 'refs/tags/') }}{% endraw +%}
+      # `sccache` keeps what `rustc` compiles in the cache of GitHub Actions, each piece on its own, with the tokens that GitHub gives only to an action, rather than in a folder whose cache Windows takes most of a minute to unpack; Cargo downloads the crates in seconds. A release compiles everything anew, and leaves it for the runs after it.
+      - name: Let sccache use the cache of GitHub Actions
+        uses: actions/github-script@v9
+        with:
+          script: |
+            // What the runner gives an action for the cache service, as it gives it: its address and token, and which protocol it answers, ACTIONS_CACHE_SERVICE_V2 for v2 or ACTIONS_CACHE_URL for v1, as on GitHub Enterprise Server. Without the first, sccache would try v1, find nothing there, and write nothing.
+            for (const name of ['ACTIONS_RESULTS_URL', 'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_CACHE_SERVICE_V2', 'ACTIONS_CACHE_URL']) {
+              if (process.env[name]) core.exportVariable(name, process.env[name]);
+            }
+            core.exportVariable('SCCACHE_GHA_ENABLED', 'on');
+            if (context.ref.startsWith('refs/tags/')) core.exportVariable('SCCACHE_RECACHE', '1');
+      # GITHUB_TOKEN raises the limit of requests to the API of GitHub, for a script that downloads from there.
+      - id: build
+        run: RUSTC_WRAPPER=$(mise which sccache) scripts/package/windows upstream
+        env:
+          GITHUB_TOKEN: {% raw %}${{ github.token }}{% endraw +%}
+      # A write that fails, as to a cache that `sccache` cannot write to, or one that GitHub refuses at too many requests, only counts in the statistics; the warning shows it on the page of the run.
+      - run: |
+          stats=$($(mise which sccache) --show-stats)
+          echo "$stats"
+          errors=$(echo "$stats" | awk '/^Cache write errors/ { print $NF }')
+          [ "${errors:-0}" -eq 0 ] || echo "::warning::sccache failed $errors writes to the cache of GitHub Actions"
+        # After the build, whether it passed or not, but not when a step before it failed, which leaves no `sccache`.
+        if: {% raw %}${{ always() && steps.build.outcome != 'skipped' }}{% endraw +%}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-{% raw %}${{ runner.arch }}{% endraw +%}
+          path: |
+            dist/*.msi
+            dist/*.exe
+{% endif %}

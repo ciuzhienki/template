@@ -1,0 +1,31 @@
+# region TEMPLATE MANAGED
+# endregion
+# The Flatpak of {{ upstream_title }}, which builds it from its source at UPSTREAM_REF of upstream.env.
+id: {{ app_id }}
+# scripts/update/runtime writes the version of the runtime below its name, the latest that the container images of Flathub for CI hold: when Copier makes the project, and then through the Update workflow.
+runtime: org.freedesktop.Platform
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: {{ upstream_slug }}
+finish-args:
+  - --share=network
+modules:
+  - name: {{ upstream_slug }}
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        # cargo-sources.json unpacks the crates under cargo/vendor and points Cargo at them through cargo/config, since `flatpak-builder` builds without network.
+        CARGO_HOME: /run/build/{{ upstream_slug }}/cargo
+        CARGO_NET_OFFLINE: "true"
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --verbose
+      - cargo build --offline --locked --release
+      - install -Dm0755 target/release/{{ upstream_slug }} /app/bin/{{ upstream_slug }}
+    sources:
+      # UPSTREAM_REF of upstream.env: until the first release, the latest of the main branch; then the tag of a release and its commit, as Flathub requires, which scripts/update/upstream sets.
+      - type: git
+        url: {{ upstream_url }}
+        branch: main
+      - cargo-sources.json

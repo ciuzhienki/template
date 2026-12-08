@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Names the one that starters/identity prints as the Maintainer of packaging/deb/control, which Debian wants with an address; without one, control keeps the noreply address of the owner of the upstream project on GitHub, or one at its host.
+#
+# usage: maintainer
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/../template/scripts" && pwd)/log
+log() { "$LOG" "$1" starters/maintainer "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 0)) || fail "usage: maintainer"
+control=packaging/deb/control
+[[ -f $control ]] || exit 0
+holder=$(bash "$(dirname "$0")/identity") || exit 1
+if [[ $holder != *'<'*'@'*'>' ]]; then
+  log W "keeps the Maintainer of $control, since $holder has no address"
+  exit 0
+fi
+# ENVIRON, unlike -v, takes the holder as it is, backslashes and all.
+HOLDER=$holder awk '/^Maintainer:/ { print "Maintainer: " ENVIRON["HOLDER"]; next } { print }' "$control" >"$control.tmp"
+mv "$control.tmp" "$control"
