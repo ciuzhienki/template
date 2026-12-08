@@ -284,7 +284,7 @@ disable = ["MD033"]
     git checkout -q -- .
 ) || fail "full: check/template does not enforce owned, region-managed, and managed files"
 
-# The first release tags the initial commit; the next commits the version in every manifest, and a release again tags that commit once CI passed on it. A release refuses a file not yet added, and runs ci first and stops when it fails; here a stand-in for mise records the run of ci, which needs the network for the build of the documents, and passes on every other command, such as those of the hooks, and a stand-in for gh answers what CI made of the commit on GitHub, as GH_CI says.
+# The first release tags the initial commit; the next puts the version of every manifest into the last commit while no remote has it, or else commits it as a release of its own, and a release again tags that commit once CI passed on it. A release refuses a file not yet added, and runs ci first and stops when it fails; here a stand-in for mise records the run of ci, which needs the network for the build of the documents, and passes on every other command, such as those of the hooks, and a stand-in for gh answers what CI made of the commit on GitHub, as GH_CI says.
 mkdir "$tmp/bin"
 cat >"$tmp/bin/mise" <<EOF
 #!/usr/bin/env bash
@@ -310,6 +310,7 @@ release_path=$tmp/bin:$PATH
     [[ $(git tag) == v0.1.0 ]] &&
     printf '\n- A note.\n' >>CONTRIBUTING.md &&
     git commit -qam 'feat: add a note' &&
+    git update-ref refs/remotes/origin/main HEAD &&
     scripts/release 2>/dev/null &&
     [[ $(git log -1 --format=%s) == 'chore: release v0.1.1' && -z $(git tag --points-at HEAD) ]] &&
     scripts/check/version &&
@@ -321,13 +322,18 @@ release_path=$tmp/bin:$PATH
     [[ $(git describe --tags) == v0.1.1 && $(git log -1 --format=%s) == 'chore: release v0.1.1' ]] &&
     git commit -q --allow-empty -m 'feat!: drop the note' &&
     scripts/release 2>/dev/null &&
+    [[ $(git log -1 --format=%s) == 'feat!: drop the note' && $(git rev-list --count v0.1.1..HEAD) == 1 ]] &&
+    scripts/check/version &&
+    scripts/version/rust 0.1.1 &&
+    ! scripts/check/version 2>/dev/null &&
+    git checkout -q -- . &&
     scripts/release 2>/dev/null &&
     [[ $(git describe --tags) == v0.2.0 ]] &&
     [[ $(scripts/version/rust) == 0.2.0 && $(scripts/version/python) == 0.2.0 && $(scripts/version/cmake) == 0.2.0 ]] &&
     scripts/check/version &&
     [[ -z $(git status --porcelain --untracked-files=no) && $(wc -l <"$tmp/ci.log") == 9 ]]
 ) || fail "full: the releases do not run ci, do not commit the versions and then tag them, or tag where CI has not passed"
-log I "full releases v0.1.0, v0.1.1 for a feature, and v0.2.0 for a breaking change, each tag after CI"
+log I "full releases v0.1.0, v0.1.1 for a pushed feature in a commit of its own, and v0.2.0 for a breaking change in its commit, each tag after CI"
 
 # The metainfo of AppStream, which the project has here from v0.2.0 on, without <releases>: check/version wants the release of the tag in it, and a release adds the next one first, in a <releases> of its own, with the indentation of the file.
 (
@@ -353,7 +359,7 @@ log I "full releases v0.1.0, v0.1.1 for a feature, and v0.2.0 for a breaking cha
 ) || fail "full: version/metainfo does not read or add the release of the metainfo"
 log I "full adds the release of v0.2.1 to the metainfo"
 
-# A release commit whose CI fails: without the tag, check/version takes the version of the release commit, also after a fix on top of it, and a release again then tags the fix with that version, without another commit; manifests ahead of both still fail.
+# A release whose CI fails: without the tag, check/version takes the next version, which the last commit took, also after a fix on top of it, and a release again then tags the fix with that version, without another commit; manifests ahead of both still fail.
 (
   cd "$tmp/full" &&
     export PATH=$release_path &&
@@ -368,8 +374,8 @@ log I "full adds the release of v0.2.1 to the metainfo"
     ! scripts/check/version 2>/dev/null &&
     git checkout -q -- . &&
     git tag -a v0.2.1 -m v0.2.1
-) || fail "full: check/version does not take the version of a release commit whose tag waits, or a release again does not tag the fix"
-log I "full checks a release commit before its tag, and tags the fix after it"
+) || fail "full: check/version does not take the version of a release whose tag waits, or a release again does not tag the fix"
+log I "full checks a release before its tag, and tags the fix after it"
 
 # The toolchains of the languages, where this machine has them.
 cd "$tmp/full"
