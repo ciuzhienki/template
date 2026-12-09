@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Creates the Rust package of a new project with cargo init, which writes the latest edition that the installed toolchain supports, and denies the Clippy lints of code that panics or drops an error. A Dioxus app also gets the latest dioxus crate, the features of its platform, and a first component; a full-stack one also refuses a release build with both features, whose server breaks hydration.
+# Creates the Rust package of a new project with cargo init, which writes the latest edition that the installed toolchain supports, with an empty description that scripts/description fills, and denies the Clippy lints of code that panics or drops an error. A Dioxus app also gets the latest dioxus crate, the features of its platform, and a first component; a full-stack one also refuses a release build with both features, whose server breaks hydration.
 #
 # usage: rust <name> <none|web|fullstack>
 set -euo pipefail
@@ -26,6 +26,8 @@ main=0
 [[ ! -e src/main.rs ]] || main=1
 command -v cargo >/dev/null || fail "cargo not found (hint: install Rust with rustup)"
 cargo init --quiet --vcs none --name "$1"
+# The description, which `mise run fmt` then writes from README.md, as scripts/description does.
+awk '{ print } !done && /^edition = / { print "description = \"\""; done = 1 }' Cargo.toml >Cargo.toml.new && mv Cargo.toml.new Cargo.toml
 # A panic stops the program where a message could say what went wrong; .clippy.toml lets tests panic.
 cat >>Cargo.toml <<'EOF'
 
