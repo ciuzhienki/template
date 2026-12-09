@@ -380,6 +380,7 @@ log I "full adds the release of v0.2.1 to the metainfo"
 log I "full checks a release before its tag, and tags the fix after it"
 
 # The description of README.md, with the Markdown of a link and of code, goes as plain text into the manifests and the answers of Copier, also over an answer that Copier folded onto two lines, which check/template renders the same with, and the name and summary of the metainfo into the desktop file; lint:description fails until fmt:description writes them, and a release gives the text to GitHub, here the stand-in for gh. More Markdown fails.
+# shellcheck disable=SC2016 # The backticks of Markdown, not commands.
 (
   cd "$tmp/full" &&
     export PATH=$release_path &&

@@ -9,7 +9,7 @@ render github --data 'languages=["rust"]' --data rust_kind=lib
 setup github
 check github .config/mise/conf.d/github.toml .config/jactionlint.yaml .github/workflows/ci.yml src/lib.rs
 dir=$tmp/github
-[[ ! -e $dir/src/main.rs ]] && grep -qxF '[workspace.lints.clippy]' "$dir/Cargo.toml" && grep -qxF '[lints]' "$dir/Cargo.toml" ||
+{ [[ ! -e $dir/src/main.rs ]] && grep -qxF '[workspace.lints.clippy]' "$dir/Cargo.toml" && grep -qxF '[lints]' "$dir/Cargo.toml"; } ||
   fail "github: the library has src/main.rs, or is not the root of a workspace whose lints it takes"
 if command -v cargo >/dev/null; then
   (
