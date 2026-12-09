@@ -13,5 +13,6 @@ Rules-Requires-Root: no
 Package: {{ upstream_slug }}
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
+# scripts/package/deb writes the summary and the description in place of these, from the AppStream file of {{ upstream_title }}, as scripts/describe reads it.
 Description: {{ upstream_title }}
  {{ upstream_title }}.

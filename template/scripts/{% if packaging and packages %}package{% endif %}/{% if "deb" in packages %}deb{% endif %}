@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# Builds the Debian package of the upstream project from its source in <source>, at UPSTREAM_REF of upstream.env, into dist/, on the release of Debian or Ubuntu that the package is for. The control and rules of packaging/deb/ become debian/ of the source, beside a changelog of one entry and a copyright with the license of Cargo.toml, and `dpkg-buildpackage` builds the package that control names, whose Depends comes from the libraries that the binary links. As root, as in CI, it first installs the Build-Depends of control with `apt-get build-dep`; otherwise `dpkg-buildpackage` says what is missing. Rust comes from the PATH, such as from rustup, rather than from the release, whose Rust may be too old.
+# Builds the Debian package of the upstream project from its source in <source>, at UPSTREAM_REF of upstream.env, into dist/, on the release of Debian or Ubuntu that the package is for. The control and rules of packaging/deb/ become debian/ of the source, beside a changelog of one entry and a copyright with the license of Cargo.toml; the Description of control becomes the summary and the description that scripts/describe gives, and `dpkg-buildpackage` builds the package that control names, whose Depends comes from the libraries that the binary links. As root, as in CI, it first installs the Build-Depends of control with `apt-get build-dep`; otherwise `dpkg-buildpackage` says what is missing. Rust comes from the PATH, such as from rustup, rather than from the release, whose Rust may be too old.
 #
 # The version names the release after a ~, as 0.1.0-1~debian.13~trixie, so that each release has a package of its own, which sorts below the same version without it, and the codename at its end says the suite of the APT repository that scripts/publish-apt puts it in. A branch makes a snapshot, as 0.1.0~20261206git1a2b3c4-1~debian.13~trixie.
 #
@@ -49,7 +49,15 @@ full=$version-$PACKAGE_RELEASE~$ID.$VERSION_ID~$VERSION_CODENAME
 
 rm -rf "$source/debian"
 mkdir "$source/debian"
-cp packaging/deb/control packaging/deb/rules "$source/debian/"
+cp packaging/deb/rules "$source/debian/"
+# The description wraps at 79 columns, each line indented, and an empty one as a dot, as the format wants.
+summary=$(scripts/describe "$source" "$name" summary)
+description=$(scripts/describe "$source" "$name" description | fold -s -w 78 | sed -e 's/ *$//' -e 's/^$/./' -e 's/^/ /')
+SUMMARY=$summary DESCRIPTION=$description awk '
+  /^Description:/ { print "Description: " ENVIRON["SUMMARY"]; print ENVIRON["DESCRIPTION"]; skip = 1; next }
+  skip && /^[ \t]/ { next }
+  { skip = 0; print }
+' packaging/deb/control >"$source/debian/control"
 chmod +x "$source/debian/rules"
 cat >"$source/debian/changelog" <<EOF
 $name ($full) $VERSION_CODENAME; urgency=medium

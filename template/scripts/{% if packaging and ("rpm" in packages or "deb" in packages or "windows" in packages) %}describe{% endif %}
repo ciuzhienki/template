@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Prints what the packages say of the upstream project in <source>, from the one place that the upstream project keeps it, so that no package repeats it: the <summary> and the <p> paragraphs of the <description> of its AppStream file, the *.metainfo.xml that Git tracks, which software centers show too. Without one, the description of the package <name> of Cargo.toml serves as both, and without that, UPSTREAM_NAME of upstream.env. The summary is one line; the description, one line for each paragraph, with an empty line between, for the format of each package to wrap. It takes the untranslated text alone, and refuses a description with anything but plain paragraphs, such as a list, which no package format below has a way to show.
+#
+# usage: describe <source> <name> summary|description
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$ROOT/scripts/log
+log() { "$LOG" "$1" describe "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 3)) && [[ $3 == summary || $3 == description ]] || fail "usage: describe <source> <name> summary|description"
+source=$1 name=$2 part=$3
+[[ -d $source ]] || fail "$source is not a folder"
+
+# The entities of XML, &amp; last, so that &amp;lt; stays &lt;.
+unescape() {
+  sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e "s/&apos;/'/g" -e 's/&amp;/\&/g'
+}
+# Each run of white space as one space, as XML reads text, without any at either end.
+squeeze() {
+  tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//'
+}
+
+mapfile -t files < <(git -C "$source" ls-files '*.metainfo.xml' 2>/dev/null)
+if ((${#files[@]} > 1)); then
+  fail "$source holds ${#files[@]} AppStream files, not one: ${files[*]}"
+elif ((${#files[@]} == 1)); then
+  xml=$(tr '\n' ' ' <"$source/${files[0]}")
+  # The first <summary> without attributes, as translations have xml:lang.
+  [[ $xml == *"<summary>"*"</summary>"* ]] || fail "${files[0]} has no <summary>"
+  summary=${xml#*<summary>}
+  summary=${summary%%</summary>*}
+  if [[ $part == summary ]]; then
+    squeeze <<<"$summary" | unescape
+    exit 0
+  fi
+  # The first <description>, that of the component, which comes before those of <releases>.
+  [[ $xml == *"<description>"*"</description>"* ]] || fail "${files[0]} has no <description>"
+  text=${xml#*<description>}
+  text=${text%%</description>*}
+  [[ $(sed -e 's:<p>::g' -e 's:</p>::g' <<<"$text") != *"<"* ]] ||
+    fail "the <description> of ${files[0]} holds more than plain <p> paragraphs (hint: write lists as sentences)"
+  first=1
+  while IFS= read -r paragraph; do
+    paragraph=$(squeeze <<<"$paragraph" | unescape)
+    [[ -n $paragraph ]] || continue
+    ((first)) || echo
+    echo "$paragraph"
+    first=0
+  done < <(sed 's:</p>:\n:g; s:<p>::g' <<<"$text")
+  exit 0
+fi
+
+text=$(cd "$source" && cargo metadata --format-version 1 --no-deps 2>/dev/null |
+  jq -r --arg name "$name" '.packages[] | select(.name == $name) | .description // empty') || true
+if [[ -z $text ]]; then
+  # It sets the UPSTREAM_ variables alone.
+  # shellcheck source=/dev/null
+  . "$ROOT/upstream.env"
+  text=$UPSTREAM_NAME
+fi
+squeeze <<<"$text"

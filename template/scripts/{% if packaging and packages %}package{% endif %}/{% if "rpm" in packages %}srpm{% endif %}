@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# Makes the source RPM of the spec in packaging/rpm/: the source of the upstream project at UPSTREAM_REF of upstream.env, as the tarball that Source0 names, and its crates, which `cargo vendor` gathers with the .cargo/config.toml that points Cargo at them, so that the build needs no network. It defines, above the lines of the spec, what the spec takes from elsewhere: upstream_version, the version of the tag of a release, or of Cargo.toml for a branch; upstream_license, the license of Cargo.toml, unless it names only a file; and pkgrel, PACKAGE_RELEASE of upstream.env. A branch makes a snapshot, whose release says the date and commit, as `0.1.20261206git1a2b3c4`. The package is the one of Cargo.toml that the spec names.
+# Makes the source RPM of the spec in packaging/rpm/: the source of the upstream project at UPSTREAM_REF of upstream.env, as the tarball that Source0 names, and its crates, which `cargo vendor` gathers with the .cargo/config.toml that points Cargo at them, so that the build needs no network. It defines, above the lines of the spec, what the spec takes from elsewhere: upstream_version, the version of the tag of a release, or of Cargo.toml for a branch; upstream_license, the license of Cargo.toml, unless it names only a file; pkgrel, PACKAGE_RELEASE of upstream.env; and upstream_summary, the summary that scripts/describe gives, whose description takes the place of a line %{upstream_description} of the spec. A branch makes a snapshot, whose release says the date and commit, as `0.1.20261206git1a2b3c4`. The package is the one of Cargo.toml that the spec names.
 #
 # usage: package/srpm [-o <dir>]
 #   -o  where the source RPM goes (default: dist/)
@@ -46,7 +46,7 @@ specs=(packaging/rpm/*.spec)
 spec=${specs[0]}
 # The name, before the values that the spec takes from the source are known.
 name=$(rpmspec -q --srpm --qf '%{name}' --define 'upstream_version 0' --define 'upstream_license none' \
-  --define "pkgrel $PACKAGE_RELEASE" "$spec")
+  --define 'upstream_summary none' --define "pkgrel $PACKAGE_RELEASE" "$spec")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -55,7 +55,10 @@ git clone --quiet --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_URL" "$work/$nam
 read -r version license < <(cd "$work/$name" && cargo metadata --format-version 1 --no-deps |
   jq -r --arg name "$name" '.packages[] | select(.name == $name) | "\(.version) \(.license // "")"') || true
 [[ -n ${version:-} ]] || fail "$UPSTREAM_URL has no package $name in its Cargo.toml"
-defines=("%global upstream_version $version" "%global pkgrel $PACKAGE_RELEASE")
+# The description wraps at 79 columns, as rpmlint wants; a % of the text would start a macro, which %% writes as such.
+summary=$(scripts/describe "$work/$name" "$name" summary)
+description=$(scripts/describe "$work/$name" "$name" description | fold -s -w 79 | sed 's/ *$//')
+defines=("%global upstream_version $version" "%global pkgrel $PACKAGE_RELEASE" "%global upstream_summary ${summary//%/%%}")
 [[ -z ${license:-} ]] || defines+=("%global upstream_license $license")
 if [[ $UPSTREAM_REF =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
   [[ ${BASH_REMATCH[1]} == "$version" ]] ||
@@ -66,7 +69,7 @@ else
 fi
 {
   printf '%s\n' "${defines[@]}"
-  cat "$spec"
+  DESCRIPTION=${description//%/%%} awk '$0 == "%{upstream_description}" { print ENVIRON["DESCRIPTION"]; next } { print }' "$spec"
 } >"$work/$name.spec"
 # A spec that sets its own Version or pkgrel, as before the spec took them from here.
 read -r spec_version spec_release < <(rpmspec -q --srpm --qf '%{version} %{release}\n' "$work/$name.spec") || true

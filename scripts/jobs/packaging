@@ -28,7 +28,7 @@ grep -qx 'Maintainer: test <test@example\.com>' "$dir/packaging/deb/control" ||
   fail "packaging: the Debian control does not name the maintainer of Git, user.name <user.email>"
 setup packaging
 check packaging .copr/Makefile .gitattributes .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env packaging/rpm/demo-app.spec packaging/windows/demo-app.wxs \
-  packaging/deb/{control,rules} scripts/package/{srpm,deb,flatpak,windows} scripts/update/{upstream,crates,runtime,propose} scripts/{publish,publish-apt,flatpak-image} \
+  packaging/deb/{control,rules} scripts/package/{srpm,deb,flatpak,windows} scripts/update/{upstream,crates,runtime,propose} scripts/{publish,publish-apt,flatpak-image,describe} \
   .github/workflows/{ci,packages,release,update}.yml
 # A release tags v<version>-<release> of the spec, once UPSTREAM_REF is the tag of that version, and runs ci first, which the stand-in for mise of the job full records; the first one tags the initial commit, as main has no other before it.
 mkdir "$tmp/packaging-bin"
@@ -63,7 +63,39 @@ deb_path=$tmp/packaging-deb:$PATH
     [[ $(wc -l <"$tmp/packaging-ci.log") == 2 ]]
 ) || fail "packaging: the releases do not refuse a branch, tag again what is tagged, or do not tag v<version>-<release>"
 
-# The source RPM of an upstream project here, a package of Cargo.toml without crates to vendor: the spec takes the version and license of Cargo.toml, and the package release of upstream.env, from scripts/package/srpm, and builds offline from it.
+# describe reads the summary and the plain paragraphs of the AppStream file that the upstream project tracks, past its translations and the description of a release, and refuses a list; without one, the description of Cargo.toml, and then UPSTREAM_NAME.
+dup=$tmp/packaging-describe
+mkdir -p "$dup/packaging"
+cat >"$dup/packaging/demo.metainfo.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <summary>Plays &amp; draws</summary>
+  <summary xml:lang="de">Spielt</summary>
+  <description>
+    <p>
+      Demo App plays
+      sound.
+    </p>
+    <p>It draws it too.</p>
+  </description>
+  <releases>
+    <release version="0.1.0"><description><p>First.</p></description></release>
+  </releases>
+</component>
+XML
+(
+  cd "$dup" && git init -q && git add -A &&
+    [[ $("$dir/scripts/describe" "$dup" demo-app summary) == 'Plays & draws' ]] &&
+    [[ $("$dir/scripts/describe" "$dup" demo-app description) == $'Demo App plays sound.\n\nIt draws it too.' ]] &&
+    sed -i 's|<p>It draws it too.</p>|<ul><li>A list</li></ul>|' packaging/demo.metainfo.xml &&
+    ! "$dir/scripts/describe" "$dup" demo-app description 2>/dev/null &&
+    git rm -q --cached -f packaging/demo.metainfo.xml &&
+    printf '[package]\nname = "demo-app"\nversion = "0.1.0"\ndescription = "A demo."\n' >Cargo.toml && mkdir -p src && touch src/main.rs &&
+    [[ $("$dir/scripts/describe" "$dup" demo-app summary) == 'A demo.' ]] &&
+    [[ $("$dir/scripts/describe" "$dup" other description) == 'Demo App' ]]
+) || fail "packaging: describe does not read the summary and description of the AppStream file, or of Cargo.toml without one"
+
+# The source RPM of an upstream project here, a package of Cargo.toml without crates to vendor: the spec takes the version and license of Cargo.toml, and the package release of upstream.env, from scripts/package/srpm, with the summary and description of its AppStream file, and builds offline from it.
 if command -v rpmbuild >/dev/null && command -v rpmspec >/dev/null; then
   up=$tmp/packaging-upstream
   mkdir -p "$up/src"
@@ -71,6 +103,7 @@ if command -v rpmbuild >/dev/null && command -v rpmspec >/dev/null; then
   printf 'fn main() {}\n' >"$up/src/main.rs"
   printf 'MIT\n' >"$up/LICENSE"
   printf '# Demo\n' >"$up/README.md"
+  printf '<component>\n  <summary>Plays 100%% demos</summary>\n  <description><p>Demo App plays every demo there is, and a long sentence that wraps at the end of a line of RPM.</p><p>Twice.</p></description>\n</component>\n' >"$up/demo.metainfo.xml"
   (cd "$up" && cargo generate-lockfile --offline -q && git init -q -b main && git add -A && git commit -qm init && git tag v0.2.0 && git tag v0.3.0) ||
     fail "packaging: cannot make the upstream project"
   srpm() { (cd "$dir" && rm -rf "$tmp/packaging-srpm" && scripts/package/srpm -o "$tmp/packaging-srpm" >/dev/null 2>"$tmp/packaging-srpm.log"); }
@@ -81,6 +114,7 @@ if command -v rpmbuild >/dev/null && command -v rpmspec >/dev/null; then
       srpm && [[ $(query) =~ ^0\.2\.0\ 0\.1\.[0-9]{8}git[0-9a-f]+(\.[^ ]+)?\ MIT\ OR\ Apache-2\.0$ ]] &&
       sed -i -e 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.2.0/' -e 's/^PACKAGE_RELEASE=.*/PACKAGE_RELEASE=2/' upstream.env &&
       srpm && [[ $(query) =~ ^0\.2\.0\ 2(\.[^ ]+)?\ MIT\ OR\ Apache-2\.0$ ]] &&
+      [[ $(rpm -qp --qf '%{summary}|%{description}' "$tmp"/packaging-srpm/*.src.rpm) == $'Plays 100% demos|Demo App plays every demo there is, and a long sentence that wraps at the end\nof a line of RPM.\n\nTwice.' ]] &&
       rpmbuild --rebuild --nodeps --define "_topdir $tmp/packaging-rpmbuild" --define "_tmppath $TMPDIR" "$tmp"/packaging-srpm/*.src.rpm >/dev/null 2>&1 &&
       [[ -n $(find "$tmp/packaging-rpmbuild/RPMS" -name 'demo-app-0.2.0-2*.rpm') ]] &&
       sed -i 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.3.0/' upstream.env &&

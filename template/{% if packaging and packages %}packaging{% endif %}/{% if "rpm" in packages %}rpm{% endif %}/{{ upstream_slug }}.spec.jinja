@@ -10,7 +10,8 @@
 Name:           {{ upstream_slug }}
 Version:        %{upstream_version}
 Release:        %{?snapshot:0.}%{pkgrel}%{?snapshot:.%{snapshot}}%{?dist}
-Summary:        {{ upstream_title }}
+# scripts/package/srpm defines the summary, and puts the description in place of %{upstream_description}, from the AppStream file of {{ upstream_title }}, as scripts/describe reads it.
+Summary:        %{upstream_summary}
 # The license of {{ upstream_title }}; the crates that it builds into the binary have their own, in vendor/, which an expression after it, such as `AND (MIT OR Apache-2.0)`, adds.
 License:        %{upstream_license}
 URL:            {{ upstream_web }}
@@ -21,7 +22,7 @@ BuildRequires:  cargo
 BuildRequires:  rust
 
 %description
-{{ upstream_title }}.
+%{upstream_description}
 
 %prep
 %autosetup -a 1
