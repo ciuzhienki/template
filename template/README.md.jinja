@@ -1,9 +1,10 @@
 <!-- region TEMPLATE MANAGED -->
 <!-- endregion -->
 
-{% if project_name | lower == project_slug %}
+{# The slug in the title only when it is not the name in lowercase kebab-case, as its default derives it. #}
+{% if project_name | lower | replace(' ', '-') | replace('_', '-') == project_slug %}
 {% set title = project_name %}
-{% set title_slug = project_slug %}
+{% set title_slug = project_name | trim | lower | regex_replace("[^a-z0-9 _-]", "") | replace(" ", "-") %}
 {% else %}
 {% set title = project_name ~ " *(`" ~ project_slug ~ "`)*" %}
 {% set title_slug = (project_name | trim ~ " " ~ project_slug) | lower | regex_replace("[^a-z0-9 _-]", "") | replace(" ", "-") %}
