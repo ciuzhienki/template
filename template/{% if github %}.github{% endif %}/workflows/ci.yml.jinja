@@ -1,7 +1,7 @@
 # region TEMPLATE MANAGED
 # endregion
 {% if packaging and packages %}
-# Runs `mise run ci`, and builds every package of {{ upstream_title }} at UPSTREAM_REF of upstream.env with packages.yml: on every change, every week, since a new runtime or the main branch of {{ upstream_title }} can break a build, and when the Update workflow starts it. For a tag such as v0.1.0-1, it then publishes the packages with release.yml; that run restores no cache, so a release builds from nothing.
+# Runs `mise run ci`, and builds every package of {{ upstream_title }} at UPSTREAM_REF of upstream.env with packages.yml: on every change, every week, since a new runtime or the main branch of {{ upstream_title }} can break a build, and when the Update workflow starts it. For a tag such as v0.1.0-1, it publishes them with release.yml: those that the run for the push of its commit to main built and checked, which `mise run release` waits for before it tags; only without such a run, as for a tag pushed by hand before CI passed, does the run for the tag check and build everything itself, from no cache.
 {% endif %}
 name: CI
 
@@ -27,7 +27,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+{% if packaging and packages %}
+  # For a tag: the run of CI that passed on the same commit for a push to main, whose packages the tag publishes rather than check and build them again.
+  passed:
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      actions: read
+    uses: ./.github/workflows/passed.yml
+
+{% endif %}
   check:
+{% if packaging and packages %}
+    needs: passed
+    # `!cancelled()`, or the job is skipped with the one above, as in every run but that of a tag.
+    if: {% raw %}${{ !cancelled() && !needs.passed.outputs.run }}{% endraw +%}
+{% endif %}
     runs-on: ubuntu-latest
     timeout-minutes: 30
 {% if "rust" in languages %}
@@ -59,6 +73,8 @@ jobs:
 {% if packaging and packages %}
 
   packages:
+    needs: passed
+    if: {% raw %}${{ !cancelled() && !needs.passed.outputs.run }}{% endraw +%}
     uses: ./.github/workflows/packages.yml
 {% if "deb" in packages %}
     secrets:
@@ -66,15 +82,19 @@ jobs:
 {% endif %}
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [check, packages]
+    needs: [passed, check, packages]
+    if: {% raw %}${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && !contains(needs.*.result, 'failure') }}{% endraw +%}
     permissions:
       contents: write
       id-token: write
+      # For the artifacts of another run.
+      actions: read
 {% if "deb" in packages %}
       pages: write
 {% endif %}
     uses: ./.github/workflows/release.yml
+    with:
+      run: {% raw %}${{ needs.passed.outputs.run }}{% endraw +%}
     secrets:
       COPR_WEBHOOK: {% raw %}${{ secrets.COPR_WEBHOOK }}{% endraw +%}
 {% endif %}

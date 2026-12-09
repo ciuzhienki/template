@@ -1,9 +1,14 @@
 # TEMPLATE MANAGED
-# Publishes the packages that packages.yml built in the same run as the release of the tag, such as v0.1.0-1, with scripts/publish; ci.yml calls it for a tag, once every check and package passed, and grants it what it needs: contents: write, to make the release, and id-token: write, for the token of the run that `cosign` signs with. The release holds every package; COPR_WEBHOOK, a secret that ci.yml passes on, also builds the RPM in Copr.{% if 'deb' in packages %} Then it publishes the APT repository that packages.yml made and signed, which replaces the whole site of GitHub Pages: ci.yml grants it pages: write, and the environment github-pages must let a tag of v* deploy, as its settings say.{% endif +%}
+# Publishes the packages that packages.yml built as the release of the tag, such as v0.1.0-1, with scripts/publish: those of the run that the input run names, in which CI passed on the commit of the tag, or else those of the same run. ci.yml calls it for a tag, once every check and package passed, and grants it what it needs: contents: write, to make the release, id-token: write, for the token of the run that `cosign` signs with, and actions: read, for the artifacts of another run. The release holds every package; COPR_WEBHOOK, a secret that ci.yml passes on, also builds the RPM in Copr.{% if 'deb' in packages %} Then it publishes the APT repository that packages.yml made and signed, which replaces the whole site of GitHub Pages: ci.yml grants it pages: write, and the environment github-pages must let a tag of v* deploy, as its settings say.{% endif +%}
 name: Release
 
 on:
   workflow_call:
+    inputs:
+      run:
+        description: The ID of the run of CI that built the packages, if not this one
+        type: string
+        default: ""
     secrets:
       COPR_WEBHOOK:
         required: false
@@ -18,6 +23,7 @@ jobs:
     permissions:
       contents: write
       id-token: write
+      actions: read
     env:
       MISE_ENV: runner
     steps:
@@ -33,6 +39,9 @@ jobs:
           pattern: {{ format }}-*
           path: dist
           merge-multiple: true
+          # A token makes the action look in another run.
+          run-id: {% raw %}${{ inputs.run || github.run_id }}{% endraw +%}
+          github-token: {% raw %}${{ inputs.run && github.token || '' }}{% endraw +%}
 {% endfor %}
       - uses: jdx/mise-action@v5
         with:
@@ -51,6 +60,7 @@ jobs:
     permissions:
       pages: write
       id-token: write
+      actions: read
     environment:
       name: github-pages
       url: {% raw %}${{ steps.deploy.outputs.page_url }}{% endraw +%}
@@ -59,6 +69,8 @@ jobs:
         with:
           name: apt-repository
           path: site
+          run-id: {% raw %}${{ inputs.run || github.run_id }}{% endraw +%}
+          github-token: {% raw %}${{ inputs.run && github.token || '' }}{% endraw +%}
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
