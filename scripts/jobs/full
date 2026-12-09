@@ -312,15 +312,16 @@ release_path=$tmp/bin:$PATH
     printf '\n- A note.\n' >>CONTRIBUTING.md &&
     git commit -qam 'feat: add a note' &&
     git update-ref refs/remotes/origin/main HEAD &&
-    scripts/release 2>/dev/null &&
-    [[ $(git log -1 --format=%s) == 'chore: release v0.1.1' && -z $(git tag --points-at HEAD) ]] &&
+    released=$(scripts/release 2>&1) &&
+    [[ $released == *"git push --force-with-lease"* ]] &&
+    [[ $(git log -1 --format=%s) == 'feat: add a note' && $(git rev-list --count v0.1.0..HEAD) == 1 && -z $(git tag --points-at HEAD) ]] &&
     scripts/check/version &&
     ! GH_CI=none scripts/release 2>/dev/null &&
     ! GH_CI=running scripts/release 2>/dev/null &&
     ! GH_CI=failure scripts/release 2>/dev/null &&
     [[ -z $(git tag --points-at HEAD) ]] &&
     scripts/release 2>/dev/null &&
-    [[ $(git describe --tags) == v0.1.1 && $(git log -1 --format=%s) == 'chore: release v0.1.1' ]] &&
+    [[ $(git describe --tags) == v0.1.1 && $(git log -1 --format=%s) == 'feat: add a note' ]] &&
     git commit -q --allow-empty -m 'feat!: drop the note' &&
     scripts/release 2>/dev/null &&
     [[ $(git log -1 --format=%s) == 'feat!: drop the note' && $(git rev-list --count v0.1.1..HEAD) == 1 ]] &&

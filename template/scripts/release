@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# Runs every check on every file with `mise run ci`, then tags the next version, which `convco` computes from the conventional commits since the last v<version> tag: a fix raises the patch, a feature the minor, and a breaking change the major; before 1.0.0, as Cargo reads a version, a feature or a fix raises the patch and a breaking change the minor. Other types release nothing. Each scripts/version/<module> first sets its manifest to that version, and the change goes into the last commit, with its own message, while no branch of a remote has it yet, so that a fix and its release are one commit; once pushed, as a commit of its own, "chore: release v<version>". The first release only tags the initial commit, because main has no other commit before it, so the manifests there must already have the version, which check:version checks.
+# Runs every check on every file with `mise run ci`, then tags the next version, which `convco` computes from the conventional commits since the last v<version> tag: a fix raises the patch, a feature the minor, and a breaking change the major; before 1.0.0, as Cargo reads a version, a feature or a fix raises the patch and a breaking change the minor. Other types release nothing. Each scripts/version/<module> first sets its manifest to that version, and the change goes into the last commit, with its own message, so that a fix and its release are one commit; when a remote has that commit already, the push that follows replaces it with --force-with-lease. The first release only tags the initial commit, because main has no other commit before it, so the manifests there must already have the version, which check:version checks.
 #
 # A repository of packages, with an upstream.env, tags instead v<version>-<release> from UPSTREAM_REF and PACKAGE_RELEASE; it sets no manifest, so it commits nothing.
 #
@@ -59,14 +59,12 @@ if ((released)); then
   done
   git add -u
   if ! git diff --cached --quiet; then
-    # A commit that a remote has would come back on the next pull, so only one of this machine alone takes the version.
-    if [[ -z $(git for-each-ref --contains HEAD refs/remotes) ]]; then
-      git commit -q --amend --no-edit
-    else
-      git commit -qm "chore: release $tag"
-    fi
+    # The version goes into the last commit, even one that a remote has, which the push then replaces: a commit that only sets a version says nothing that the tag does not.
+    push="git push"
+    [[ -z $(git for-each-ref --contains HEAD refs/remotes) ]] || push="git push --force-with-lease, as a remote has the commit that it replaces,"
+    git commit -q --amend --no-edit
     trap - EXIT
-    log I "$tag: committed in \"$(git log -1 --format=%s)\" ($("$DIR/log" elapsed "$start" $$)) (hint: git push, then once CI passes on $(git rev-parse --short HEAD), mise run release again, which tags it)"
+    log I "$tag: committed in \"$(git log -1 --format=%s)\" ($("$DIR/log" elapsed "$start" $$)) (hint: $push then once CI passes on $(git rev-parse --short HEAD), mise run release again, which tags it)"
     exit 0
   fi
   trap - EXIT

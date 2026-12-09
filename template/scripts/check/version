@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# Checks that every manifest of scripts/version/ has the version of the last v<version> tag, or 0.1.0, the first version, before any tag, so that only scripts/release changes it. A release whose tag waits until CI passes on its commit sets the version instead: that of a commit "chore: release v<version>" since the tag, or else the next version that `convco` computes from the commits since the tag, which scripts/release puts in the last of them.
+# Checks that every manifest of scripts/version/ has the version of the last v<version> tag, or 0.1.0, the first version, before any tag, so that only scripts/release changes it. A release whose tag waits until CI passes on its commit sets the version instead: that of a commit "chore: release v<version>" since the tag, as releases once made one, or else the next version that `convco` computes from the commits since the tag, which scripts/release puts in the last of them.
 #
 # usage: check/version
 set -euo pipefail
