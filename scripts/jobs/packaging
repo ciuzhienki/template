@@ -184,7 +184,7 @@ chmod +x "$tmp/packaging-gh/gh"
     [[ $(wc -l <"$tmp/packaging-gh.log") == 2 && -z $(git status --porcelain) ]]
 ) || fail "packaging: update/propose runs outside of the Update workflow, does not propose the runtime on its branch, or does not leave main clean"
 
-# publish names each file after the version and the package release, as the RPM names itself, whatever the architecture that it names, gathers them from the folders of the artifacts, and hands them to goreleaser, a stand-in that lists them, all but the RPM, which Copr publishes; again, it names nothing twice.
+# publish gathers the files from the folders of the artifacts, each named after the version and the package release already, and hands them all to goreleaser, a stand-in that lists them; it refuses a file of another release, or of a branch.
 mkdir -p "$tmp/packaging-goreleaser"
 printf '#!/usr/bin/env bash\nls dist >"%s"\n' "$tmp/packaging-published" >"$tmp/packaging-goreleaser/goreleaser"
 chmod +x "$tmp/packaging-goreleaser/goreleaser"
@@ -192,17 +192,20 @@ chmod +x "$tmp/packaging-goreleaser/goreleaser"
   cd "$dir" &&
     export PATH=$goreleaser_path &&
     sed -i -e 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.1.0/' -e 's/^PACKAGE_RELEASE=.*/PACKAGE_RELEASE=2/' upstream.env &&
-    mkdir -p dist/rpm/x86_64 dist/windows dist/flatpak &&
-    touch dist/rpm/x86_64/demo-app-0.1.0-2.fc45.x86_64.rpm dist/windows/demo-app-0.1.0-x64.msi dist/windows/demo-app-0.1.0-arm64.exe dist/flatpak/demo_app-x86_64.flatpak dist/flatpak/demo_app-aarch64.flatpak &&
+    mkdir -p dist/rpm/x86_64 dist/deb dist/windows dist/flatpak &&
+    touch dist/rpm/x86_64/demo-app-0.1.0-2.fc45.x86_64.rpm dist/deb/demo-app_0.1.0-2~debian.13~trixie_amd64.deb dist/windows/demo-app-0.1.0-2-x64.msi dist/windows/demo-app-0.1.0-2-arm64.exe dist/flatpak/demo_app-0.1.0-2-x86_64.flatpak dist/flatpak/demo_app-0.1.0-2-aarch64.flatpak &&
     scripts/publish v0.1.0-2 2>/dev/null &&
-    [[ $(LC_ALL=C sort "$tmp/packaging-published" | tr '\n' ' ') == 'demo-app-0.1.0-2-arm64.exe demo-app-0.1.0-2-x64.msi demo_app-0.1.0-2-aarch64.flatpak demo_app-0.1.0-2-x86_64.flatpak ' ]] &&
-    scripts/publish v0.1.0-2 2>/dev/null &&
-    [[ $(LC_ALL=C sort "$tmp/packaging-published" | tr '\n' ' ') == 'demo-app-0.1.0-2-arm64.exe demo-app-0.1.0-2-x64.msi demo_app-0.1.0-2-aarch64.flatpak demo_app-0.1.0-2-x86_64.flatpak ' ]] &&
+    [[ $(LC_ALL=C sort "$tmp/packaging-published" | tr '\n' ' ') == 'demo-app-0.1.0-2-arm64.exe demo-app-0.1.0-2-x64.msi demo-app-0.1.0-2.fc45.x86_64.rpm demo-app_0.1.0-2~debian.13~trixie_amd64.deb demo_app-0.1.0-2-aarch64.flatpak demo_app-0.1.0-2-x86_64.flatpak ' ]] &&
+    touch dist/demo-app-0.1.0-1.fc45.x86_64.rpm &&
+    ! scripts/publish v0.1.0-2 2>/dev/null &&
+    rm dist/demo-app-0.1.0-1.fc45.x86_64.rpm &&
+    touch dist/demo_app-main-1-x86_64.flatpak &&
+    ! scripts/publish v0.1.0-2 2>/dev/null &&
     rm -r dist &&
     git checkout -q -- upstream.env
-) || fail "packaging: publish does not name each file after the version and the package release, or names one twice $(cat "$tmp/packaging-published" 2>/dev/null)"
+) || fail "packaging: publish does not gather the files of the release, or takes one of another release $(cat "$tmp/packaging-published" 2>/dev/null)"
 
-# package/flatpak checks the manifest with the linter of Flathub before the build, and the build in repo/ after it, and lets pass what only the build of Flathub passes and the branch of the upstream module; a manifest that fails stops before the build. The stand-ins list what runs.
+# package/flatpak names the bundle after the version and the package release of upstream.env, which the release above committed, checks the manifest with the linter of Flathub before the build, and the build in repo/ after it, and lets pass what only the build of Flathub passes and the branch of the upstream module; a manifest that fails stops before the build. The stand-ins list what runs.
 mkdir -p "$tmp/packaging-flatpak"
 for tool in flatpak flatpak-builder flatpak-builder-lint; do
   printf '#!/usr/bin/env bash\necho "%s $*" >>"%s"\n' "$tool" "$tmp/packaging-flatpak.log" >"$tmp/packaging-flatpak/$tool"
@@ -217,7 +220,7 @@ chmod +x "$tmp/packaging-flatpak"/*
   cd "$dir" &&
     export PATH=$flatpak_path LINT_FAILS=$tmp/packaging-lint-fails &&
     scripts/package/flatpak 2>/dev/null &&
-    [[ -f dist/demo_app-x86_64.flatpak ]] &&
+    [[ -f dist/demo_app-0.1.0-2-x86_64.flatpak ]] &&
     [[ $(grep -o '^flatpak-builder[^ ]* [^ ]*' "$tmp/packaging-flatpak.log" | tr '\n' ' ') == 'flatpak-builder-lint --exceptions flatpak-builder --user flatpak-builder-lint --exceptions ' ]] &&
     grep -q ' manifest packaging/flatpak/com.example.git.demo_app.yml$' "$tmp/packaging-flatpak.log" &&
     grep -q ' repo repo$' "$tmp/packaging-flatpak.log" &&

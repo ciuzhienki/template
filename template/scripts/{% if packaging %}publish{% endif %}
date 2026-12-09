@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# Publishes the packages in dist/, which CI built, as the release of <tag>, such as v0.1.0-1, that `mise run release` made: the release of the upstream project and the package release that upstream.env names, which the tag must match. The RPM and the Debian packages stay out of it: Copr builds the RPM for every Fedora release and architecture of its project, and the Debian packages go into the APT repository of scripts/publish-apt, each a repository that updates with the system. It names every other file after the version and the package release, as the RPM names itself, such as ffplayx-0.1.0-1.fc45.x86_64.rpm, so that a file of v0.1.0-2 differs in name from that of v0.1.0-1: ffplayx-0.1.0-x64.msi becomes ffplayx-0.1.0-1-x64.msi, and the Flatpak bundle, which names only its architecture, ffplayx-x86_64.flatpak, becomes ffplayx-0.1.0-1-x86_64.flatpak. It publishes them all with `goreleaser`, as .goreleaser.yaml says, and then, if COPR_WEBHOOK holds the webhook of the package in Copr, builds the RPM there from the main branch, which the tag marks.
+# Publishes the packages in dist/, which CI built, as the release of <tag>, such as v0.1.0-1, that `mise run release` made: the release of the upstream project and the package release that upstream.env names, which the tag must match. It holds every package, the RPM and the Debian packages too, which Copr and the APT repository of scripts/publish-apt also serve, each a repository that updates with the system. Every file names the version and the package release already: the RPM and the Debian packages as their tools name them, such as ffplayx-0.1.0-1.fc45.x86_64.rpm and ffplayx_0.1.0-1~debian.13~trixie_amd64.deb, and the others as the scripts of scripts/package/ do, such as ffplayx-0.1.0-1-x64.msi and ffplayx-0.1.0-1-x86_64.flatpak, so that a file of v0.1.0-2 differs in name from that of v0.1.0-1; it refuses a file that names another, such as of a branch. It publishes them all with `goreleaser`, as .goreleaser.yaml says, and then, if COPR_WEBHOOK holds the webhook of the package in Copr, builds the RPM there from the main branch, which the tag marks.
 #
 # usage: publish <tag>
 set -euo pipefail
@@ -30,14 +30,9 @@ command -v goreleaser >/dev/null || fail "goreleaser not found (hint: MISE_ENV=r
 # The artifacts of CI keep the folders below dist/ that the jobs wrote them in.
 find dist -mindepth 2 -type f -exec mv -t dist {} +
 find dist -mindepth 1 -type d -empty -delete
-rm -f dist/*.rpm dist/*.deb
 for file in dist/*; do
-  [[ -f $file && $file != *-"$version-$PACKAGE_RELEASE"-* ]] || continue
-  if [[ $file == *-"$version"-* ]]; then
-    mv "$file" "${file/-"$version"-/-"$version-$PACKAGE_RELEASE"-}"
-  elif [[ $file == dist/*-*.flatpak ]]; then
-    mv "$file" "${file%-*}-$version-$PACKAGE_RELEASE-${file##*-}"
-  fi
+  [[ ! -f $file || ${file#dist/} == *[-_]"$version-$PACKAGE_RELEASE"[-.~]* ]] ||
+    fail "$file is not of $tag (hint: build the packages of $tag, as CI does for the tag)"
 done
 notes=$(mktemp)
 trap 'rm -f "$notes"' EXIT

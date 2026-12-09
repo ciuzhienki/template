@@ -1,5 +1,5 @@
 # TEMPLATE MANAGED
-# Builds every package of {{ upstream_title }} at UPSTREAM_REF of upstream.env, each in a job of its own, and keeps each as an artifact of the run, which release.yml publishes: the RPM through Copr, which builds it anew, the Debian packages as an APT repository on GitHub Pages, and the rest as a release; ci.yml calls it. A run for a tag reads no cache, so that a release builds from nothing; every run saves what it built, a failed one too.
+# Builds every package of {{ upstream_title }} at UPSTREAM_REF of upstream.env, each in a job of its own, and keeps each as an artifact of the run, which release.yml publishes, all of them in a release, and besides, the RPM through Copr, which builds it anew, and the Debian packages as an APT repository on GitHub Pages; ci.yml calls it. A run for a tag reads no cache, so that a release builds from nothing; every run saves what it built, a failed one too.
 name: Packages
 
 on:
@@ -89,9 +89,12 @@ jobs:
         with:
           path: .flatpak-builder
           key: flatpak-{% raw %}${{ runner.arch }}{% endraw %}-{% raw %}${{ github.sha }}{% endraw +%}
+      # Each artifact is named <format>-<platform>-<architecture>, in the names of the format: `flatpak-x86_64` here, `deb-trixie-amd64`, `windows-x64`. The files in it carry the version and the package release already, as in the release.
+      - id: target
+        run: echo "arch=$(flatpak --default-arch)" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
-          name: flatpak-{% raw %}${{ runner.arch }}{% endraw +%}
+          name: flatpak-{% raw %}${{ steps.target.outputs.arch }}{% endraw +%}
           path: dist/*.flatpak
 {% endif %}
 {% if "rpm" in packages %}
@@ -152,10 +155,12 @@ jobs:
         with:
           path: .sccache
           key: sccache-rpm-{% raw %}${{ runner.arch }}{% endraw %}-{% raw %}${{ github.sha }}{% endraw +%}
-      # The RPM alone, to try before a release, which publishes none: Copr publishes the packages and the source RPM, which holds every crate.
+      # rpm-<dist>-<architecture>, as RPM names them, such as rpm-fc45-x86_64.
+      - id: target
+        run: echo "name=$(rpm --eval '%{dist}' | tr -d .)-$(rpm --eval '%{_arch}')" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
-          name: rpm-{% raw %}${{ runner.arch }}{% endraw +%}
+          name: rpm-{% raw %}${{ steps.target.outputs.name }}{% endraw +%}
           path: dist/*/*.rpm
 {% endif %}
 {% if "deb" in packages %}
@@ -223,10 +228,12 @@ jobs:
       # The package installs on its release, with what it depends on.
       - name: Install the package
         run: apt-get install -y -q ./dist/*.deb
-      # The index of the job in the matrix names the artifact, since the image, with its colon, cannot.
+      # deb-<codename>-<architecture>, as Debian names them, such as `deb-trixie-amd64`.
+      - id: target
+        run: echo "name=$(. /etc/os-release && echo "$VERSION_CODENAME")-$(dpkg --print-architecture)" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
-          name: deb-{% raw %}${{ strategy.job-index }}{% endraw +%}
+          name: deb-{% raw %}${{ steps.target.outputs.name }}{% endraw +%}
           path: dist/*.deb
 
   # The APT repository of every package, signed with APT_SIGNING_KEY, which a tag needs and which release.yml then publishes, or else with a key made for the run, which tests the repository alone. The stable Debian has a `sq` that signs as scripts/publish-apt asks.
@@ -251,7 +258,7 @@ jobs:
           APT_SIGNING_KEY: {% raw %}${{ secrets.APT_SIGNING_KEY }}{% endraw +%}
       - uses: actions/upload-artifact@v7
         with:
-          name: apt
+          name: apt-repository
           path: site
 
   # The repository on each release, as its users add it, which scripts/publish-apt -t tests: apt checks the signature with the policy of the release, and installs the package.
@@ -273,7 +280,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: apt
+          name: apt-repository
           path: site
       - run: scripts/publish-apt -t site
 {% endif %}
@@ -330,9 +337,12 @@ jobs:
           [ "${errors:-0}" -eq 0 ] || echo "::warning::sccache failed $errors writes to the cache of GitHub Actions"
         # After the build, whether it passed or not, but not when a step before it failed, which leaves no `sccache`.
         if: {% raw %}${{ always() && steps.build.outcome != 'skipped' }}{% endraw +%}
+      # `windows-x64` or `windows-arm64`, as Windows names the architecture, which RUNNER_ARCH gives in capitals.
+      - id: target
+        run: echo "arch=$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-{% raw %}${{ runner.arch }}{% endraw +%}
+          name: windows-{% raw %}${{ steps.target.outputs.arch }}{% endraw +%}
           path: |
             dist/*.msi
             dist/*.exe

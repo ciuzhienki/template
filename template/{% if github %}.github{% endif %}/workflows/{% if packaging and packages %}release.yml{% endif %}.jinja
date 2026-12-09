@@ -1,5 +1,5 @@
 # TEMPLATE MANAGED
-# Publishes the packages that packages.yml built in the same run as the release of the tag, such as v0.1.0-1, with scripts/publish; ci.yml calls it for a tag, once every check and package passed, and grants it what it needs: contents: write, to make the release, and id-token: write, for the token of the run that `cosign` signs with. COPR_WEBHOOK, a secret that ci.yml passes on, builds the RPM in Copr.{% if 'deb' in packages %} Then it publishes the APT repository that packages.yml made and signed, which replaces the whole site of GitHub Pages: ci.yml grants it pages: write, and the environment github-pages must let a tag of v* deploy, as its settings say.{% endif +%}
+# Publishes the packages that packages.yml built in the same run as the release of the tag, such as v0.1.0-1, with scripts/publish; ci.yml calls it for a tag, once every check and package passed, and grants it what it needs: contents: write, to make the release, and id-token: write, for the token of the run that `cosign` signs with. The release holds every package; COPR_WEBHOOK, a secret that ci.yml passes on, also builds the RPM in Copr.{% if 'deb' in packages %} Then it publishes the APT repository that packages.yml made and signed, which replaces the whole site of GitHub Pages: ci.yml grants it pages: write, and the environment github-pages must let a tag of v* deploy, as its settings say.{% endif +%}
 name: Release
 
 on:
@@ -25,12 +25,15 @@ jobs:
         with:
           # `goreleaser` checks that the tag is at HEAD, among the tags before it.
           fetch-depth: 0
-      # The packages, whose artifacts are named <format>-<architecture> or <format>-<index>, and no other artifact of the run, such as the site of an APT repository.
+      # Every package, of the artifacts <format>-<platform>-<architecture>, and no other artifact of the run, such as the site of an APT repository.
+      - run: mkdir -p dist
+{% for format in ["rpm", "deb", "flatpak", "windows"] if format in packages %}
       - uses: actions/download-artifact@v8
         with:
-          pattern: "*-*"
+          pattern: {{ format }}-*
           path: dist
           merge-multiple: true
+{% endfor %}
       - uses: jdx/mise-action@v5
         with:
           install_args: cosign goreleaser
@@ -54,7 +57,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: apt
+          name: apt-repository
           path: site
       - uses: actions/upload-pages-artifact@v5
         with:

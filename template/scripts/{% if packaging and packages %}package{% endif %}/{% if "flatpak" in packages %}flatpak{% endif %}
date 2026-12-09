@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# Builds the Flatpak of the manifest in packaging/flatpak/ into dist/<name>-<arch>.flatpak, after the last part of its app ID and the architecture that it builds for, such as demo_app-x86_64.flatpak, a bundle that installs with the runtime from Flathub. flatpak-builder takes the runtime and SDK from Flathub where they are missing, and keeps what it built of each module in .flatpak-builder/, where a later build starts. It installs into the system as root, as in CI, and for the user otherwise. In a container or CI, where flatpak-builder cannot mount the FUSE file system with which it shares files between builds, even where /dev/fuse shows, it copies them instead. Before the build and after it, `flatpak-builder-lint` checks the manifest and the build as Flathub checks a submission and every update: the one of the image of CI, or that of org.flatpak.Builder, the Flatpak with which Flathub builds; without either it warns and checks nothing.
+# Builds the Flatpak of the manifest in packaging/flatpak/ into dist/<name>-<version>-<release>-<arch>.flatpak, after the last part of its app ID, the release tag of UPSTREAM_REF of upstream.env, or its branch, such as main, its PACKAGE_RELEASE, as in the release, and the architecture that it builds for, such as demo_app-0.1.0-1-x86_64.flatpak, a bundle that installs with the runtime from Flathub. flatpak-builder takes the runtime and SDK from Flathub where they are missing, and keeps what it built of each module in .flatpak-builder/, where a later build starts. It installs into the system as root, as in CI, and for the user otherwise. In a container or CI, where flatpak-builder cannot mount the FUSE file system with which it shares files between builds, even where /dev/fuse shows, it copies them instead. Before the build and after it, `flatpak-builder-lint` checks the manifest and the build as Flathub checks a submission and every update: the one of the image of CI, or that of org.flatpak.Builder, the Flatpak with which Flathub builds; without either it warns and checks nothing.
 #
 # usage: package/flatpak
 set -euo pipefail
@@ -22,6 +22,12 @@ cd "$ROOT"
 manifests=(packaging/flatpak/*.yml)
 [[ ${#manifests[@]} == 1 && -f ${manifests[0]} ]] || fail "packaging/flatpak/ holds no manifest, or more than one"
 manifest=${manifests[0]}
+# It sets the UPSTREAM_ variables alone.
+# shellcheck source=/dev/null
+. ./upstream.env
+if [[ $UPSTREAM_REF =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then label=${BASH_REMATCH[1]}; else label=${UPSTREAM_REF//\//-}; fi
+[[ ${PACKAGE_RELEASE:-} =~ ^[1-9][0-9]*$ ]] || fail "PACKAGE_RELEASE is missing or invalid in upstream.env"
+label+=-$PACKAGE_RELEASE
 id=$(sed -n 's/^id: *//p' "$manifest")
 [[ -n $id ]] || fail "$manifest has no id"
 
@@ -55,4 +61,4 @@ flatpak-builder "${installation[@]}" "${fuse[@]}" --install-deps-from=flathub --
   --repo=repo build "$manifest"
 ((! ${#lint[@]})) || "${lint[@]}" repo repo || fail "the build of $manifest fails the linter of Flathub, which prints why above"
 mkdir -p dist
-flatpak build-bundle --runtime-repo="$FLATHUB" repo "dist/${id##*.}-$(flatpak --default-arch).flatpak" "$id"
+flatpak build-bundle --runtime-repo="$FLATHUB" repo "dist/${id##*.}-$label-$(flatpak --default-arch).flatpak" "$id"
