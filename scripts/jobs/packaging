@@ -28,7 +28,7 @@ grep -qx 'Maintainer: test <test@example\.com>' "$dir/packaging/deb/control" ||
   fail "packaging: the Debian control does not name the maintainer of Git, user.name <user.email>"
 setup packaging
 check packaging .copr/Makefile .gitattributes .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env packaging/rpm/demo-app.spec packaging/windows/demo-app.wxs \
-  packaging/deb/{control,rules} scripts/package/{srpm,deb,flatpak,windows} scripts/update/{upstream,crates,runtime,propose} scripts/{publish,publish-apt,flatpak-image,describe} \
+  packaging/deb/{control,rules} scripts/package/{srpm,deb,flatpak,windows} scripts/update/{upstream,crates,runtime,propose} scripts/publish/{release,apt,winget} scripts/{flatpak-image,describe} \
   .github/workflows/{ci,packages,release,update}.yml
 # A release tags v<version>-<release> of the spec, once UPSTREAM_REF is the tag of that version, and runs ci first, which the stand-in for mise of the job full records; the first one tags the initial commit, as main has no other before it.
 mkdir "$tmp/packaging-bin"
@@ -223,7 +223,7 @@ chmod +x "$tmp/packaging-gh/gh"
     [[ $(wc -l <"$tmp/packaging-gh.log") == 2 && -z $(git status --porcelain) ]]
 ) || fail "packaging: update/propose runs outside of the Update workflow, does not propose the runtime on its branch, or does not leave main clean"
 
-# publish gathers the files from the folders of the artifacts, each named after the version and the package release already, and hands them all to goreleaser, a stand-in that lists them; it refuses a file of another release, or of a branch.
+# publish/release gathers the files from the folders of the artifacts, each named after the version and the package release already, and hands them all to goreleaser, a stand-in that lists them; it refuses a file of another release, or of a branch.
 mkdir -p "$tmp/packaging-goreleaser"
 printf '#!/usr/bin/env bash\nls dist >"%s"\n' "$tmp/packaging-published" >"$tmp/packaging-goreleaser/goreleaser"
 chmod +x "$tmp/packaging-goreleaser/goreleaser"
@@ -233,13 +233,13 @@ chmod +x "$tmp/packaging-goreleaser/goreleaser"
     sed -i -e 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.1.0/' -e 's/^PACKAGE_RELEASE=.*/PACKAGE_RELEASE=2/' upstream.env &&
     mkdir -p dist/rpm/x86_64 dist/deb dist/windows dist/flatpak &&
     touch dist/rpm/x86_64/demo-app-0.1.0-2.fc45.x86_64.rpm dist/deb/demo-app_0.1.0-2~debian.13~trixie_amd64.deb dist/windows/demo-app-0.1.0-2-x64.msi dist/windows/demo-app-0.1.0-2-arm64.exe dist/flatpak/demo_app-0.1.0-2-x86_64.flatpak dist/flatpak/demo_app-0.1.0-2-aarch64.flatpak &&
-    scripts/publish v0.1.0-2 2>/dev/null &&
+    scripts/publish/release v0.1.0-2 2>/dev/null &&
     [[ $(LC_ALL=C sort "$tmp/packaging-published" | tr '\n' ' ') == 'demo-app-0.1.0-2-arm64.exe demo-app-0.1.0-2-x64.msi demo-app-0.1.0-2.fc45.x86_64.rpm demo-app_0.1.0-2~debian.13~trixie_amd64.deb demo_app-0.1.0-2-aarch64.flatpak demo_app-0.1.0-2-x86_64.flatpak ' ]] &&
     touch dist/demo-app-0.1.0-1.fc45.x86_64.rpm &&
-    ! scripts/publish v0.1.0-2 2>/dev/null &&
+    ! scripts/publish/release v0.1.0-2 2>/dev/null &&
     rm dist/demo-app-0.1.0-1.fc45.x86_64.rpm &&
     touch dist/demo_app-main-1-x86_64.flatpak &&
-    ! scripts/publish v0.1.0-2 2>/dev/null &&
+    ! scripts/publish/release v0.1.0-2 2>/dev/null &&
     rm -r dist &&
     git checkout -q -- upstream.env
 ) || fail "packaging: publish does not gather the files of the release, or takes one of another release $(cat "$tmp/packaging-published" 2>/dev/null)"
@@ -293,7 +293,7 @@ if ! (. /etc/os-release && [[ $ID =~ ^(debian|ubuntu)$ ]]); then
   ) || fail "packaging: package/deb does not refuse a system other than Debian or Ubuntu $(cat "$tmp/packaging-deb.log")"
 fi
 
-# publish-apt puts each package in the suite of the codename that its version ends in, signs each suite with sq, which gpgv checks as the apt of an older release does, and refuses a suite without every architecture, or two packages for one, so that a gap never reaches the site.
+# publish/apt puts each package in the suite of the codename that its version ends in, signs each suite with sq, which gpgv checks as the apt of an older release does, and refuses a suite without every architecture, or two packages for one, so that a gap never reaches the site.
 if command -v sq >/dev/null && command -v gpgv >/dev/null; then
   debs=$tmp/packaging-debs
   mkdir -p "$debs" "$tmp/packaging-sq"
@@ -305,7 +305,7 @@ if command -v sq >/dev/null && command -v gpgv >/dev/null; then
       export PATH=$deb_path SEQUOIA_HOME=$tmp/packaging-sq &&
       sq key generate --own-key --name 'Demo App' --profile rfc4880 --cipher-suite cv25519 --without-password \
         --cannot-encrypt --cannot-authenticate --expiration 1d --output "$tmp/packaging-key.pgp" --rev-cert "$tmp/packaging-key.rev" 2>/dev/null &&
-      scripts/publish-apt -k "$tmp/packaging-key.pgp" "$debs" "$tmp/packaging-site" 2>/dev/null &&
+      scripts/publish/apt -k "$tmp/packaging-key.pgp" "$debs" "$tmp/packaging-site" 2>/dev/null &&
       site=$tmp/packaging-site &&
       [[ $(cd "$site" && find . -type f | LC_ALL=C sort | tr '\n' ' ') == "./demo-app-archive-keyring.asc $(
         for codename in noble trixie; do
@@ -322,12 +322,12 @@ if command -v sq >/dev/null && command -v gpgv >/dev/null; then
       gpgv --keyring "$tmp/packaging-keyring.pgp" "$site/dists/noble/InRelease" 2>/dev/null &&
       ! grep -q PRIVATE "$site/demo-app-archive-keyring.asc" &&
       rm "$debs"/*noble_arm64.deb &&
-      ! scripts/publish-apt -k "$tmp/packaging-key.pgp" "$debs" "$site" 2>"$tmp/packaging-apt.log" &&
+      ! scripts/publish/apt -k "$tmp/packaging-key.pgp" "$debs" "$site" 2>"$tmp/packaging-apt.log" &&
       grep -q 'none for noble on arm64' "$tmp/packaging-apt.log" &&
       cp "$debs"/*noble_amd64.deb "$debs/copy.deb" &&
-      ! scripts/publish-apt -k "$tmp/packaging-key.pgp" "$debs" "$site" 2>"$tmp/packaging-apt.log" &&
+      ! scripts/publish/apt -k "$tmp/packaging-key.pgp" "$debs" "$site" 2>"$tmp/packaging-apt.log" &&
       grep -q 'are both for noble on amd64' "$tmp/packaging-apt.log"
-  ) || fail "packaging: publish-apt does not lay out, sign, or check the APT repository $(cat "$tmp/packaging-apt.log" 2>/dev/null)"
+  ) || fail "packaging: publish/apt does not lay out, sign, or check the APT repository $(cat "$tmp/packaging-apt.log" 2>/dev/null)"
   log I "packaging signs an APT repository that gpgv checks"
 else
   log W "packaging skips the APT repository (hint: install sq and gnupg)"
@@ -336,13 +336,13 @@ fi
 # A packaging project may select a subset of package formats, such as Windows alone, without RPM or Flatpak files.
 render packaging-win --data 'project_name=Demo App Packaging' --data upstream=https://git.example.com:8443/demo-app.git --data 'packages=["windows"]'
 win=$tmp/packaging-win
-[[ ! -e $win/.copr && ! -e $win/.gitattributes && ! -e $win/packaging/rpm && ! -e $win/packaging/flatpak && ! -e $win/scripts/package/srpm && ! -e $win/scripts/package/flatpak && ! -e $win/scripts/update/crates && ! -e $win/scripts/update/runtime && ! -e $win/scripts/flatpak-image && ! -e $win/packaging/deb && ! -e $win/scripts/package/deb && ! -e $win/scripts/publish-apt ]] ||
+[[ ! -e $win/.copr && ! -e $win/.gitattributes && ! -e $win/packaging/rpm && ! -e $win/packaging/flatpak && ! -e $win/scripts/package/srpm && ! -e $win/scripts/package/flatpak && ! -e $win/scripts/update/crates && ! -e $win/scripts/update/runtime && ! -e $win/scripts/flatpak-image && ! -e $win/packaging/deb && ! -e $win/scripts/package/deb && ! -e $win/scripts/publish/apt ]] ||
   fail "packaging: selecting only windows should omit RPM, Debian, and Flatpak files"
 ! grep -q '^app_id:' "$win/.copier-answers.yml" ||
   fail "packaging: selecting only windows should not ask for app_id"
 setup packaging-win
 check packaging-win .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env packaging/windows/demo-app.wxs \
-  scripts/package/windows scripts/update/{upstream,propose} scripts/publish .github/workflows/{ci,packages,release,update}.yml
+  scripts/package/windows scripts/update/{upstream,propose} scripts/publish/{release,winget} .github/workflows/{ci,packages,release,update}.yml
 ! grep -qE 'flatpak|rpm|runtime|deb|apt|pages' "$win/.github/workflows/packages.yml" "$win/.github/workflows/update.yml" "$win/.github/workflows/release.yml" ||
   fail "packaging: the workflows of windows alone build, update, or publish a Flatpak, an RPM, or a Debian package"
 (
@@ -393,9 +393,25 @@ mkdir -p "$gup"
 
 # A packaging project may also select no built-in package format.
 render packaging-none --data 'project_name=Demo App Packaging' --data upstream=https://git.example.com:8443/demo-app.git --data 'packages=[]'
+# publish/winget submits the MSI files of a release to WinGet, at the version with the package release as its fourth part, with komac, a stand-in that keeps its arguments, once winget-pkgs has the package, which curl, a stand-in, finds; without a token, it warns and submits nothing, and it refuses a tag of no release.
+mkdir -p "$tmp/packaging-komac"
+printf '#!/usr/bin/env bash\necho "$*" >"%s"\n' "$tmp/packaging-komac.args" >"$tmp/packaging-komac/komac"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/packaging-komac/curl"
+chmod +x "$tmp/packaging-komac/komac" "$tmp/packaging-komac/curl"
+(
+  cd "$win" &&
+    export PATH=$tmp/packaging-komac:$pkg_path &&
+    grep -qx 'winget_id: DemoApp.DemoApp' .copier-answers.yml &&
+    grep -qx 'IDENTIFIER=DemoApp.DemoApp' scripts/publish/winget &&
+    GITHUB_TOKEN='' scripts/publish/winget v0.1.0-2 2>/dev/null &&
+    [[ ! -e $tmp/packaging-komac.args ]] &&
+    ! GITHUB_TOKEN=x scripts/publish/winget v0.1.0 2>/dev/null &&
+    GITHUB_TOKEN=x GITHUB_REPOSITORY=example/demo-app-packaging scripts/publish/winget v0.1.0-2 2>/dev/null &&
+    [[ $(cat "$tmp/packaging-komac.args") == 'update DemoApp.DemoApp --version 0.1.0.2 --submit --urls https://github.com/example/demo-app-packaging/releases/download/v0.1.0-2/demo-app-0.1.0-2-x64.msi https://github.com/example/demo-app-packaging/releases/download/v0.1.0-2/demo-app-0.1.0-2-arm64.msi' ]]
+) || fail "packaging: publish/winget does not submit the MSI files of a release to WinGet, or submits without a token or for a tag of no release $(cat "$tmp/packaging-komac.args" 2>/dev/null)"
 none=$tmp/packaging-none
-[[ ! -e $none/packaging && ! -e $none/scripts/package && ! -e $none/.copr && ! -e $none/.gitattributes && ! -e $none/.github/workflows/packages.yml && ! -e $none/.github/workflows/release.yml ]] ||
+[[ ! -e $none/packaging && ! -e $none/scripts/package && ! -e $none/scripts/publish/winget && ! -e $none/.copr && ! -e $none/.gitattributes && ! -e $none/.github/workflows/packages.yml && ! -e $none/.github/workflows/release.yml ]] ||
   fail "packaging: selecting no format should omit packaging/, scripts/package/, and the workflows of the packages"
 setup packaging-none
-check packaging-none .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env scripts/update/{upstream,propose} scripts/publish .github/workflows/{ci,update}.yml
+check packaging-none .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env scripts/update/{upstream,propose} scripts/publish/release .github/workflows/{ci,update}.yml
 log I "packaging releases v0.1.0-1, and v0.1.0-2 for a new package release"

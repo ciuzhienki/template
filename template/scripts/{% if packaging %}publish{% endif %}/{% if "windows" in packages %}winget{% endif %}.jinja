@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Submits the MSI files of the release of <tag>, such as v0.1.0-1, to WinGet as {{ winget_id }}, at the version that the MSI has, that of the upstream project with the package release as its fourth part, such as 0.1.0.1, so that a new package release reaches those who installed the last one with `winget upgrade`: `komac` downloads them from the release on GitHub, writes the manifests of the version from those of the last one in winget-pkgs, which keep what the package depends on, and opens a pull request to winget-pkgs from the fork of the owner of GITHUB_TOKEN, a classic token with public_repo, as `komac` needs. The first version goes to winget-pkgs by hand, with `komac new`, and its dependencies, such as the Visual C++ runtime, in its installer manifest; until it merges, this warns and submits nothing. Without GITHUB_TOKEN, as in a fork without the secret WINGET_TOKEN, it warns and submits nothing too. GITHUB_REPOSITORY names the repository of the release, as in CI, or else the remote origin on GitHub does.
+#
+# usage: publish/winget <tag>
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" publish/winget "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+cd "$ROOT"
+
+IDENTIFIER={{ winget_id }}
+
+(($# == 1)) || fail "usage: publish/winget <tag>"
+[[ $1 =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-([1-9][0-9]*)$ ]] || fail "$1 is not the tag of a release, such as v0.1.0-1"
+version=${BASH_REMATCH[1]} release=${BASH_REMATCH[2]}
+if [[ -z ${GITHUB_TOKEN:-} ]]; then
+  log W "GITHUB_TOKEN is not set, so $1 goes to no WinGet (hint: set the secret WINGET_TOKEN)"
+  exit 0
+fi
+command -v komac >/dev/null || fail "komac not found (hint: mise use aqua:russellbanks/Komac)"
+sources=(packaging/windows/*.wxs)
+[[ -f ${sources[0]} && -z ${sources[1]:-} ]] || fail "packaging/windows/ holds no WiX source, or more than one"
+name=$(basename "${sources[0]}" .wxs)
+repository=${GITHUB_REPOSITORY:-$(git remote get-url origin 2>/dev/null | sed -nE 's#^(https://|ssh://git@|git@)github\.com[:/]([^/]+/[^/]+)$#\2#p' | sed 's/\.git$//')}
+[[ -n $repository ]] || fail "no repository on GitHub holds the release (hint: GITHUB_REPOSITORY=<owner>/<repository>)"
+# komac adds a version to a package that winget-pkgs has, as manifests/<initial>/<identifier, a folder for each part>.
+initial=${IDENTIFIER:0:1}
+path=manifests/${initial,,}/${IDENTIFIER//.//}
+if ! curl -fsS -o /dev/null -H "Authorization: Bearer $GITHUB_TOKEN" "https://api.github.com/repos/microsoft/winget-pkgs/contents/$path"; then
+  log W "winget-pkgs has no $IDENTIFIER yet, so $1 goes to no WinGet (hint: submit its first version with komac new, and wait for the pull request to merge)"
+  exit 0
+fi
+# It sets the UPSTREAM_ variables alone.
+# shellcheck source=/dev/null
+. ./upstream.env
+base=https://github.com/$repository/releases/download/$1
+args=(update "$IDENTIFIER" --version "$version.$release" --submit
+  --urls "$base/$name-$version-$release-x64.msi" "$base/$name-$version-$release-arm64.msi")
+# The notes of the release of the upstream project, where GitHub keeps them.
+[[ ! $UPSTREAM_URL =~ ^https://github\.com/ ]] || args+=(--release-notes-url "${UPSTREAM_URL%.git}/releases/tag/v$version")
+komac "${args[@]}"
+log I "submitted $IDENTIFIER $version.$release to winget-pkgs"

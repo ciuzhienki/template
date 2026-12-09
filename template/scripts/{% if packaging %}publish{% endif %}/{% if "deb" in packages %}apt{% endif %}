@@ -11,20 +11,20 @@
 #
 # With -t, it instead tests <site> on this release, as root, as its users add it: apt checks the signature, with `gpgv` on an older release and with `sqv` on a newer one, each with its policy, and installs the package of control with what it depends on.
 #
-# usage: publish-apt [-k <key>] <dir> <site> | publish-apt -t <site>
+# usage: publish/apt [-k <key>] <dir> <site> | publish/apt -t <site>
 #   -k  the secret key that signs, an OpenPGP key that `gpgv` checks too, as the apt of an older release does: of RFC 4880 (v4), RSA or Ed25519; else APT_SIGNING_KEY holds it, and outside a tag of CI, without either, a key made for the run signs, which tests the repository alone
 #   -t  test <site>
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # The script that prints a line in the format of the logs, found before any cd.
-LOG=$ROOT/scripts/log
-log() { "$LOG" "$1" publish-apt "$2"; }
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" publish/apt "$2"; }
 fail() {
   log E "$1"
   exit 1
 }
-usage() { fail "usage: publish-apt [-k <key>] <dir> <site> | publish-apt -t <site>"; }
+usage() { fail "usage: publish/apt [-k <key>] <dir> <site> | publish/apt -t <site>"; }
 
 key='' test=0
 while getopts k:t option; do

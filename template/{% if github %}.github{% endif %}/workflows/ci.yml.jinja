@@ -97,4 +97,7 @@ jobs:
       run: {% raw %}${{ needs.passed.outputs.run }}{% endraw +%}
     secrets:
       COPR_WEBHOOK: {% raw %}${{ secrets.COPR_WEBHOOK }}{% endraw +%}
+{% if "windows" in packages %}
+      WINGET_TOKEN: {% raw %}${{ secrets.WINGET_TOKEN }}{% endraw +%}
+{% endif %}
 {% endif %}

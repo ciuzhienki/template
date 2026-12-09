@@ -150,6 +150,14 @@ app_id:
   validator: "{% if not app_id | regex_search('^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_-]*){2,}$') %}Give a reverse-DNS ID of at least three parts, such as io.github.owner.name{% endif %}"
   when: "{{ packaging and 'flatpak' in packages }}"
 
+# WinGet names a package <publisher>.<name>, each part without spaces, such as `ciuzhienki.FFplayx`: the owner of the upstream repository, or else its title, and its title.
+winget_id:
+  type: str
+  help: The package identifier in WinGet, <publisher>.<name>, such as <owner>.<name>
+  default: "{% if packaging and 'windows' in packages %}{{ (upstream_owner or upstream_title) | replace(' ', '') }}.{{ upstream_title | replace(' ', '') }}{% endif %}"
+  validator: "{% if not winget_id | regex_search('^[^.\\s\\\\/:*?\"<>|]{1,32}(\\.[^.\\s\\\\/:*?\"<>|]{1,32}){1,7}$') %}Give two to eight parts joined by dots, each without spaces, such as owner.Name{% endif %}"
+  when: "{{ packaging and 'windows' in packages }}"
+
 description:
   type: str
   help: One sentence on what the project does, under 120 characters

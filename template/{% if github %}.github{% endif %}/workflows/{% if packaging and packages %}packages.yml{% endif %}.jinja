@@ -236,7 +236,7 @@ jobs:
           name: deb-{% raw %}${{ steps.target.outputs.name }}{% endraw +%}
           path: dist/*.deb
 
-  # The APT repository of every package, signed with APT_SIGNING_KEY, which a tag needs and which release.yml then publishes, or else with a key made for the run, which tests the repository alone. The stable Debian has a `sq` that signs as scripts/publish-apt asks.
+  # The APT repository of every package, signed with APT_SIGNING_KEY, which a tag needs and which release.yml then publishes, or else with a key made for the run, which tests the repository alone. The stable Debian has a `sq` that signs as scripts/publish/apt asks.
   apt:
     needs: deb
     runs-on: ubuntu-latest
@@ -253,7 +253,7 @@ jobs:
         with:
           pattern: deb-*
           path: debs
-      - run: scripts/publish-apt debs site
+      - run: scripts/publish/apt debs site
         env:
           APT_SIGNING_KEY: {% raw %}${{ secrets.APT_SIGNING_KEY }}{% endraw +%}
       - uses: actions/upload-artifact@v7
@@ -261,7 +261,7 @@ jobs:
           name: apt-repository
           path: site
 
-  # The repository on each release, as its users add it, which scripts/publish-apt -t tests: apt checks the signature with the policy of the release, and installs the package.
+  # The repository on each release, as its users add it, which scripts/publish/apt -t tests: apt checks the signature with the policy of the release, and installs the package.
   apt-check:
     needs: [matrix, apt]
     strategy:
@@ -282,7 +282,7 @@ jobs:
         with:
           name: apt-repository
           path: site
-      - run: scripts/publish-apt -t site
+      - run: scripts/publish/apt -t site
 {% endif %}
 {% if "windows" in packages %}
 {% if "flatpak" in packages or "rpm" in packages or "deb" in packages %}

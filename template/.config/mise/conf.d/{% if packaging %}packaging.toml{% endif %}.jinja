@@ -42,12 +42,18 @@ description = "Move the Flatpak manifest to the latest version of its runtime th
 run = "scripts/update/runtime"
 {% endif %}
 
-[tasks.publish]
+[tasks."publish:release"]
 description = "Publish the packages that CI built in dist/ as the release of the tag that follows --, in CI"
-run = "scripts/publish"
+run = "scripts/publish/release"
 {% if "deb" in packages %}
 
 [tasks."publish:apt"]
 description = "Make the APT repository of the Debian packages that CI built, signed with the key after -k, in CI: -- -k <key> <dir> <site>"
-run = "scripts/publish-apt"
+run = "scripts/publish/apt"
+{% endif %}
+{% if "windows" in packages %}
+
+[tasks."publish:winget"]
+description = "Submit the MSI files of the release of the tag that follows -- to WinGet with komac, in CI, or by hand with GITHUB_TOKEN"
+run = "scripts/publish/winget"
 {% endif %}

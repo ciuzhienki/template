@@ -1,0 +1,10 @@
+# region TEMPLATE MANAGED
+# endregion
+[tools]
+sccache = "latest"
+goreleaser = "latest"
+cosign = "latest"
+{% if "windows" in packages %}
+# `komac`, for the pull request of a release to `winget-pkgs`.
+"aqua:russellbanks/Komac" = "latest"
+{% endif %}

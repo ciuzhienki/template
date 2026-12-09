@@ -65,7 +65,11 @@ esac
 mkdir -p dist
 title=$(scripts/describe "$source" "$name" name)
 summary=$(scripts/describe "$source" "$name" summary)
-wix build -arch "$arch" -d "Version=$version" -d "Name=$title" -d "Summary=$summary" -d "Bin=$(native "$source/target/release/$name.exe")" -d "Source=$(native "$source")" \
+# Neither is empty, as they would be where a program of Git Bash ran without doing anything and exited 0, as on the runner windows-11-arm, whose Git Bash runs under emulation (actions/partner-runner-images#169); WiX would then refuse an empty name, but build an MSI with an empty summary.
+[[ -n $title && -n $summary ]] ||
+  fail "the name ($title) or summary ($summary) of $name came out empty, as when a program of Git Bash does not start on windows-11-arm (hint: run the job again)"
+# The MSI has the package release as the fourth part of its version, such as 0.1.0.2, which Installed apps and WinGet compare, and Windows Installer does not.
+wix build -arch "$arch" -d "Version=$version.$PACKAGE_RELEASE" -d "Name=$title" -d "Summary=$summary" -d "Bin=$(native "$source/target/release/$name.exe")" -d "Source=$(native "$source")" \
   -o "dist/$name-$label-$arch.msi" "$wxs"
 cp "$source/target/release/$name.exe" "dist/$name-$label-$arch.exe"
 log I "built dist/$name-$label-$arch.msi"

@@ -1,5 +1,5 @@
 # TEMPLATE MANAGED
-# Publishes the packages that packages.yml built as the release of the tag, such as v0.1.0-1, with scripts/publish: those of the run that the input run names, in which CI passed on the commit of the tag, or else those of the same run. ci.yml calls it for a tag, once every check and package passed, and grants it what it needs: contents: write, to make the release, id-token: write, for the token of the run that `cosign` signs with, and actions: read, for the artifacts of another run. The release holds every package; COPR_WEBHOOK, a secret that ci.yml passes on, also builds the RPM in Copr.{% if 'deb' in packages %} Then it publishes the APT repository that packages.yml made and signed, which replaces the whole site of GitHub Pages: ci.yml grants it pages: write, and the environment github-pages must let a tag of v* deploy, as its settings say.{% endif +%}
+# Publishes the packages that packages.yml built as the release of the tag, such as v0.1.0-1, with scripts/publish/release: those of the run that the input run names, in which CI passed on the commit of the tag, or else those of the same run. ci.yml calls it for a tag, once every check and package passed, and grants it what it needs: contents: write, to make the release, id-token: write, for the token of the run that `cosign` signs with, and actions: read, for the artifacts of another run. The release holds every package; COPR_WEBHOOK, a secret that ci.yml passes on, also builds the RPM in Copr.{% if 'deb' in packages %} Then it publishes the APT repository that packages.yml made and signed, which replaces the whole site of GitHub Pages: ci.yml grants it pages: write, and the environment github-pages must let a tag of v* deploy, as its settings say.{% endif %}{% if 'windows' in packages %} Last, the MSI files go to WinGet, as a pull request to `winget-pkgs` that `scripts/publish/winget` opens with `komac`, with WINGET_TOKEN, a secret that ci.yml passes on.{% endif +%}
 name: Release
 
 on:
@@ -12,6 +12,10 @@ on:
     secrets:
       COPR_WEBHOOK:
         required: false
+{% if "windows" in packages %}
+      WINGET_TOKEN:
+        required: false
+{% endif %}
 
 permissions:
   contents: read
@@ -47,7 +51,7 @@ jobs:
         with:
           install_args: cosign goreleaser
           cache: false
-      - run: scripts/publish "$GITHUB_REF_NAME"
+      - run: scripts/publish/release "$GITHUB_REF_NAME"
         env:
           GITHUB_TOKEN: {% raw %}${{ github.token }}{% endraw +%}
           COPR_WEBHOOK: {% raw %}${{ secrets.COPR_WEBHOOK }}{% endraw +%}
@@ -83,4 +87,23 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v5
+{% endif %}
+{% if "windows" in packages %}
+
+  # Once released: the MSI files of the release, which `komac` downloads from it, go to WinGet as a pull request to `winget-pkgs`, which `scripts/publish/winget` opens from the fork of the owner of WINGET_TOKEN.
+  winget:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MISE_ENV: runner
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: aqua:russellbanks/Komac
+          cache: false
+      - run: scripts/publish/winget "$GITHUB_REF_NAME"
+        env:
+          GITHUB_TOKEN: {% raw %}${{ secrets.WINGET_TOKEN }}{% endraw +%}
 {% endif %}
