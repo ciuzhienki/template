@@ -129,28 +129,29 @@ jobs:
       - run: scripts/package/srpm -o dist
       - name: Install what the spec builds with
         run: dnf builddep -y dist/*.src.rpm
-      # `rpmbuild` compiles everything anew in a fresh folder, which no cache of Cargo can keep; `sccache` keeps what `rustc` compiles in the cache of GitHub Actions instead, each piece on its own, with the tokens that GitHub gives only to an action. A release compiles everything anew, and leaves it for the runs after it.
-      - name: Let sccache use the cache of GitHub Actions
-        uses: actions/github-script@v9
+      # `rpmbuild` compiles everything anew in a fresh folder, which no cache of Cargo can keep; `sccache` keeps what `rustc` compiles in .sccache/ instead, up to 2 GB, which the cache of GitHub Actions keeps as one entry for the job. Not in that cache piece by piece, as `sccache` can: GitHub takes at most 200 new entries a minute for a repository, which the jobs that build together overrun, so that most pieces would go unwritten. A release reads no cache, so that it compiles everything anew, and leaves it for the runs after it.
+      - uses: actions/cache/restore@v6
+        if: {% raw %}${{ !startsWith(github.ref, 'refs/tags/') }}{% endraw +%}
         with:
-          script: |
-            // What the runner gives an action for the cache service, as it gives it: its address and token, and which protocol it answers, ACTIONS_CACHE_SERVICE_V2 for v2 or ACTIONS_CACHE_URL for v1, as on GitHub Enterprise Server. Without the first, sccache would try v1, find nothing there, and write nothing.
-            for (const name of ['ACTIONS_RESULTS_URL', 'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_CACHE_SERVICE_V2', 'ACTIONS_CACHE_URL']) {
-              if (process.env[name]) core.exportVariable(name, process.env[name]);
-            }
-            core.exportVariable('SCCACHE_GHA_ENABLED', 'on');
-            if (context.ref.startsWith('refs/tags/')) core.exportVariable('SCCACHE_RECACHE', '1');
+          path: .sccache
+          key: sccache-rpm-{% raw %}${{ runner.arch }}{% endraw %}-{% raw %}${{ github.sha }}{% endraw +%}
+          restore-keys: sccache-rpm-{% raw %}${{ runner.arch }}{% endraw %}-
       # The same build as that of Copr, from the source RPM alone, which runs `rustc` through `sccache` here.
       - id: build
-        run: RUSTC_WRAPPER=$(mise which sccache) rpmbuild --rebuild --define "_rpmdir $PWD/dist" dist/*.src.rpm
-      # A write that fails, as to a cache that `sccache` cannot write to, or one that GitHub refuses at too many requests, only counts in the statistics; the warning shows it on the page of the run.
+        run: SCCACHE_DIR=$PWD/.sccache SCCACHE_CACHE_SIZE=2G RUSTC_WRAPPER=$(mise which sccache) rpmbuild --rebuild --define "_rpmdir $PWD/dist" dist/*.src.rpm
+      # Stopping the server of `sccache` finishes its writes and prints what it did; a write that fails only counts there, so the warning shows it on the page of the run.
       - run: |
-          stats=$($(mise which sccache) --show-stats)
+          stats=$($(mise which sccache) --stop-server)
           echo "$stats"
           errors=$(echo "$stats" | awk '/^Cache write errors/ { print $NF }')
-          [ "${errors:-0}" -eq 0 ] || echo "::warning::sccache failed $errors writes to the cache of GitHub Actions"
+          [ "${errors:-0}" -eq 0 ] || echo "::warning::sccache failed $errors writes to its cache"
         # After the build, whether it passed or not, but not when a step before it failed, which leaves no `sccache`.
         if: {% raw %}${{ always() && steps.build.outcome != 'skipped' }}{% endraw +%}
+      - uses: actions/cache/save@v6
+        if: {% raw %}${{ always() && steps.build.outcome != 'skipped' }}{% endraw +%}
+        with:
+          path: .sccache
+          key: sccache-rpm-{% raw %}${{ runner.arch }}{% endraw %}-{% raw %}${{ github.sha }}{% endraw +%}
       # The RPM alone, to try before a release, which publishes none: Copr publishes the packages and the source RPM, which holds every crate.
       - uses: actions/upload-artifact@v7
         with:
@@ -198,25 +199,27 @@ jobs:
         with:
           install_args: sccache
           cache: {% raw %}${{ !startsWith(github.ref, 'refs/tags/') }}{% endraw +%}
-      # As for the RPM: `sccache` keeps what `rustc` compiles in the cache of GitHub Actions, with the tokens that GitHub gives only to an action. A release compiles everything anew, and leaves it for the runs after it.
-      - name: Let sccache use the cache of GitHub Actions
-        uses: actions/github-script@v9
+      # As for the RPM: `sccache` keeps what `rustc` compiles in .sccache/, which the cache keeps as one entry for each release and architecture.
+      - uses: actions/cache/restore@v6
+        if: {% raw %}${{ !startsWith(github.ref, 'refs/tags/') }}{% endraw +%}
         with:
-          script: |
-            for (const name of ['ACTIONS_RESULTS_URL', 'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_CACHE_SERVICE_V2', 'ACTIONS_CACHE_URL']) {
-              if (process.env[name]) core.exportVariable(name, process.env[name]);
-            }
-            core.exportVariable('SCCACHE_GHA_ENABLED', 'on');
-            if (context.ref.startsWith('refs/tags/')) core.exportVariable('SCCACHE_RECACHE', '1');
+          path: .sccache
+          key: sccache-{% raw %}${{ matrix.image }}{% endraw %}-{% raw %}${{ runner.arch }}{% endraw %}-{% raw %}${{ github.sha }}{% endraw +%}
+          restore-keys: sccache-{% raw %}${{ matrix.image }}{% endraw %}-{% raw %}${{ runner.arch }}{% endraw %}-
       - id: build
-        run: RUSTC_WRAPPER=$(mise which sccache) scripts/package/deb upstream
+        run: SCCACHE_DIR=$PWD/.sccache SCCACHE_CACHE_SIZE=2G RUSTC_WRAPPER=$(mise which sccache) scripts/package/deb upstream
       - run: |
-          stats=$($(mise which sccache) --show-stats)
+          stats=$($(mise which sccache) --stop-server)
           echo "$stats"
           errors=$(echo "$stats" | awk '/^Cache write errors/ { print $NF }')
-          [ "${errors:-0}" -eq 0 ] || echo "::warning::sccache failed $errors writes to the cache of GitHub Actions"
+          [ "${errors:-0}" -eq 0 ] || echo "::warning::sccache failed $errors writes to its cache"
         # After the build, whether it passed or not, but not when a step before it failed, which leaves no `sccache`.
         if: {% raw %}${{ always() && steps.build.outcome != 'skipped' }}{% endraw +%}
+      - uses: actions/cache/save@v6
+        if: {% raw %}${{ always() && steps.build.outcome != 'skipped' }}{% endraw +%}
+        with:
+          path: .sccache
+          key: sccache-{% raw %}${{ matrix.image }}{% endraw %}-{% raw %}${{ runner.arch }}{% endraw %}-{% raw %}${{ github.sha }}{% endraw +%}
       # The package installs on its release, with what it depends on.
       - name: Install the package
         run: apt-get install -y -q ./dist/*.deb
@@ -303,7 +306,7 @@ jobs:
         with:
           install_args: sccache jq
           cache: {% raw %}${{ !startsWith(github.ref, 'refs/tags/') }}{% endraw +%}
-      # `sccache` keeps what `rustc` compiles in the cache of GitHub Actions, each piece on its own, with the tokens that GitHub gives only to an action, rather than in a folder whose cache Windows takes most of a minute to unpack; Cargo downloads the crates in seconds. A release compiles everything anew, and leaves it for the runs after it.
+      # `sccache` keeps what `rustc` compiles in the cache of GitHub Actions, each piece on its own, with the tokens that GitHub gives only to an action, rather than in a folder whose cache Windows takes most of a minute to unpack; Cargo downloads the crates in seconds. GitHub takes at most 200 new entries a minute for a repository, which the two jobs of Windows stay under, since the other jobs keep their folder as one entry each. A release compiles everything anew, and leaves it for the runs after it.
       - name: Let sccache use the cache of GitHub Actions
         uses: actions/github-script@v9
         with:
