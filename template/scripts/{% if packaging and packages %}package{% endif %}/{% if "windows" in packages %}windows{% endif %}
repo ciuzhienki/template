@@ -63,8 +63,9 @@ i686-*) arch=x86 ;;
 *) fail "Rust builds for $host, which Windows names no architecture of" ;;
 esac
 mkdir -p dist
+title=$(scripts/describe "$source" "$name" name)
 summary=$(scripts/describe "$source" "$name" summary)
-wix build -arch "$arch" -d "Version=$version" -d "Summary=$summary" -d "Bin=$(native "$source/target/release/$name.exe")" -d "Source=$(native "$source")" \
+wix build -arch "$arch" -d "Version=$version" -d "Name=$title" -d "Summary=$summary" -d "Bin=$(native "$source/target/release/$name.exe")" -d "Source=$(native "$source")" \
   -o "dist/$name-$label-$arch.msi" "$wxs"
 cp "$source/target/release/$name.exe" "dist/$name-$label-$arch.exe"
 log I "built dist/$name-$label-$arch.msi"

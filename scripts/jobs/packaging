@@ -63,12 +63,15 @@ deb_path=$tmp/packaging-deb:$PATH
     [[ $(wc -l <"$tmp/packaging-ci.log") == 2 ]]
 ) || fail "packaging: the releases do not refuse a branch, tag again what is tagged, or do not tag v<version>-<release>"
 
-# describe reads the summary and the plain paragraphs of the AppStream file that the upstream project tracks, past its translations and the description of a release, and refuses a list; without one, the description of Cargo.toml, and then UPSTREAM_NAME.
+# describe reads the name, the summary, and the plain paragraphs of the AppStream file that the upstream project tracks, past its translations, the name of its developer, and the description of a release, and refuses a list; without one, UPSTREAM_NAME as the name, and the description of Cargo.toml, and then UPSTREAM_NAME.
 dup=$tmp/packaging-describe
 mkdir -p "$dup/packaging"
 cat >"$dup/packaging/demo.metainfo.xml" <<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
+  <developer id="org.example"><name>Someone</name></developer>
+  <name>Demo &amp; App</name>
+  <name xml:lang="de">Demo-App</name>
   <summary>Plays &amp; draws</summary>
   <summary xml:lang="de">Spielt</summary>
   <description>
@@ -85,6 +88,7 @@ cat >"$dup/packaging/demo.metainfo.xml" <<'XML'
 XML
 (
   cd "$dup" && git init -q && git add -A &&
+    [[ $("$dir/scripts/describe" "$dup" demo-app name) == 'Demo & App' ]] &&
     [[ $("$dir/scripts/describe" "$dup" demo-app summary) == 'Plays & draws' ]] &&
     [[ $("$dir/scripts/describe" "$dup" demo-app description) == $'Demo App plays sound.\n\nIt draws it too.' ]] &&
     sed -i 's|<p>It draws it too.</p>|<ul><li>A list</li></ul>|' packaging/demo.metainfo.xml &&
@@ -92,8 +96,9 @@ XML
     git rm -q --cached -f packaging/demo.metainfo.xml &&
     printf '[package]\nname = "demo-app"\nversion = "0.1.0"\ndescription = "A demo."\n' >Cargo.toml && mkdir -p src && touch src/main.rs &&
     [[ $("$dir/scripts/describe" "$dup" demo-app summary) == 'A demo.' ]] &&
-    [[ $("$dir/scripts/describe" "$dup" other description) == 'Demo App' ]]
-) || fail "packaging: describe does not read the summary and description of the AppStream file, or of Cargo.toml without one"
+    [[ $("$dir/scripts/describe" "$dup" other description) == 'Demo App' ]] &&
+    [[ $("$dir/scripts/describe" "$dup" demo-app name) == 'Demo App' ]]
+) || fail "packaging: describe does not read the name, summary, and description of the AppStream file, or of Cargo.toml without one"
 
 # The source RPM of an upstream project here, a package of Cargo.toml without crates to vendor: the spec takes the version and license of Cargo.toml, and the package release of upstream.env, from scripts/package/srpm, with the summary and description of its AppStream file, and builds offline from it.
 if command -v rpmbuild >/dev/null && command -v rpmspec >/dev/null; then

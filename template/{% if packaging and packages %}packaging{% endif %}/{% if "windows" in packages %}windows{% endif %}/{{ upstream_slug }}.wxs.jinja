@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- region TEMPLATE MANAGED -->
 <!-- endregion -->
-<!-- The MSI of {{ upstream_title }}, which scripts/package/windows builds with WiX: `wix build -arch x64 -d Version=<x.y.z> -d Summary=<summary> -d Bin=<{{ upstream_slug }}.exe> -d Source=<source of {{ upstream_title }}> packaging/windows/{{ upstream_slug }}.wxs`, where the summary comes from the AppStream file of {{ upstream_title }}, as scripts/describe reads it. -->
+<!-- The MSI of {{ upstream_title }}, which scripts/package/windows builds with WiX: `wix build -arch x64 -d Version=<x.y.z> -d Name=<name> -d Summary=<summary> -d Bin=<{{ upstream_slug }}.exe> -d Source=<source of {{ upstream_title }}> packaging/windows/{{ upstream_slug }}.wxs`, where the name and the summary come from the AppStream file of {{ upstream_title }}, as scripts/describe reads them. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <!-- The upgrade code stays the same across versions, so that a newer MSI replaces an older one. A new package release of the same version, such as v0.1.0-2 after v0.1.0-1, replaces it too: the version of an MSI has no place for the package release. -->
-  <Package Name="{{ upstream_title }}" Manufacturer="{{ upstream_owner or upstream_title }}" Version="$(Version)" UpgradeCode="{{ upstream_url | to_uuid }}">
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of {{ upstream_title }} is already installed." />
+  <Package Name="$(Name)" Manufacturer="{{ upstream_owner or upstream_title }}" Version="$(Version)" UpgradeCode="{{ upstream_url | to_uuid }}">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of $(Name) is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <!-- What Installed apps of Windows says of it. -->
     <Property Id="ARPCOMMENTS" Value="$(Summary)" />
