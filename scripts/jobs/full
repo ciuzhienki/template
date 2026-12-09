@@ -378,7 +378,7 @@ log I "full adds the release of v0.2.1 to the metainfo"
 ) || fail "full: check/version does not take the version of a release whose tag waits, or a release again does not tag the fix"
 log I "full checks a release before its tag, and tags the fix after it"
 
-# The description of README.md, with the Markdown of a link and of code, goes as plain text into the manifests and the answers of Copier, which check/template renders the same with, and the name and summary of the metainfo into the desktop file; lint:description fails until fmt:description writes them, and a release gives the text to GitHub, here the stand-in for gh. More Markdown fails.
+# The description of README.md, with the Markdown of a link and of code, goes as plain text into the manifests and the answers of Copier, also over an answer that Copier folded onto two lines, which check/template renders the same with, and the name and summary of the metainfo into the desktop file; lint:description fails until fmt:description writes them, and a release gives the text to GitHub, here the stand-in for gh. More Markdown fails.
 (
   cd "$tmp/full" &&
     export PATH=$release_path &&
@@ -397,15 +397,23 @@ log I "full checks a release before its tag, and tags the fix after it"
     grep -qxF 'description: "A demo of \"quotes\" & links, from code."' .copier-answers.yml &&
     diff packaging/demo-app.desktop <(printf '[Desktop Entry]\nType=Application\nName=Demo & App\nComment=Demos things\nExec=demo-app\n\n[Desktop Action new]\nName=New window\n') &&
     scripts/check/template &&
+    awk '/^description:/ { print "description: A demo of \"quotes\" & links,"; print "    from code."; next } { print }' .copier-answers.yml >answers.new &&
+    mv answers.new .copier-answers.yml &&
+    scripts/description --check &&
+    sed -i 's/from `code`/from `more code`/' README.md &&
+    scripts/description >/dev/null 2>&1 &&
+    grep -qxF 'description: "A demo of \"quotes\" & links, from more code."' .copier-answers.yml &&
+    ! grep -q '^    from code' .copier-answers.yml &&
+    scripts/check/template &&
     git commit -qam 'fix: describe the demo' &&
     git remote add origin https://github.com/example/demo-app.git &&
     : >"$tmp/gh.log" &&
     scripts/release 2>/dev/null &&
     scripts/release 2>/dev/null &&
     [[ $(git describe --tags) == v0.2.2 ]] &&
-    grep -qxF "repo edit --description $text" "$tmp/gh.log" &&
+    grep -qxF 'repo edit --description A demo of "quotes" & links, from more code.' "$tmp/gh.log" &&
     git remote remove origin &&
-    sed -i 's|from `code`|from **bold**|' README.md &&
+    sed -i 's|from `more code`|from **bold**|' README.md &&
     ! scripts/description --check 2>/dev/null &&
     git checkout -q -- README.md
 ) || fail "full: description does not write the description of README.md and of the metainfo where the project repeats them, or release does not give it to GitHub"

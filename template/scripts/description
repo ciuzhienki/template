@@ -91,8 +91,13 @@ toml() {
 toml Cargo.toml '[package] [workspace.package]' "$text"
 toml pyproject.toml '[project]' "$text"
 
-if [[ -f .copier-answers.yml ]] && grep -q '^description: ' .copier-answers.yml; then
-  raw=$(sed -n 's/^description: //p' .copier-answers.yml | head -n 1)
+# The answer, with the lines that continue it below the key, more indented, which YAML folds into one, a space between each, as Copier writes a long one.
+if [[ -f .copier-answers.yml ]] && grep -q '^description:' .copier-answers.yml; then
+  raw=$(awk '
+    /^description:/ { sub(/^description:[[:space:]]*/, ""); value = $0; found = 1; next }
+    found && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); value = value " " $0; next }
+    found { exit }
+    END { print value }' .copier-answers.yml)
   case $raw in
   \"*) current=$(jq -r . <<<"$raw" 2>/dev/null) || current= ;;
   \'*)
@@ -102,7 +107,10 @@ if [[ -f .copier-answers.yml ]] && grep -q '^description: ' .copier-answers.yml;
   *) current=$raw ;;
   esac
   if [[ $current != "$text" ]]; then
-    VALUE=$(json "$text") awk '!done && /^description: / { $0 = "description: " ENVIRON["VALUE"]; done = 1 } { print }' .copier-answers.yml >"$tmp/new"
+    VALUE=$(json "$text") awk '
+      /^description:/ { print "description: " ENVIRON["VALUE"]; found = 1; next }
+      found && /^[[:space:]]/ { next }
+      { found = 0; print }' .copier-answers.yml >"$tmp/new"
     update .copier-answers.yml "$tmp/new" description
   fi
 fi
