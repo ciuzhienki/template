@@ -23,7 +23,7 @@ run = "scripts/build/dioxus dx bundle --web --release --debug-symbols false"
 {% endif %}
 
 [tasks."check:dioxus"]
-description = "Check that the Dioxus CLI has the minor version of the dioxus crate"
+description = "Check that the Dioxus CLI has the minor version of the dioxus crate, and warn when the patch version differs"
 run = "scripts/check/dioxus"
 
 # Test
