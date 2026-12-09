@@ -54,10 +54,10 @@ jobs:
       matrix:
         runner: [ubuntu-latest, {% raw %}"${{ needs.matrix.outputs.arm }}"{% endraw %}]
     runs-on: {% raw %}${{ matrix.runner }}{% endraw +%}
-    # Building in a sandbox needs a privileged container.
+    # Building in a sandbox needs a privileged container. The runtime and SDK of the image lie in its layers of the overlay file system, which on some hosts refuses to rename their folders, as an update of them from Flathub does, with "Invalid cross-device link"; the system installation, which `flatpak-builder` updates as root, is on a volume of its own, which Docker fills from the image.
     container:
       image: {% raw %}${{ needs.flatpak-image.outputs.image }}{% endraw +%}
-      options: --privileged
+      options: --privileged --volume /var/lib/flatpak
     timeout-minutes: 90
     defaults:
       run:
@@ -142,9 +142,9 @@ jobs:
       # The same build as that of Copr, from the source RPM alone, which runs `rustc` through `sccache` here.
       - id: build
         run: SCCACHE_DIR=$PWD/.sccache SCCACHE_CACHE_SIZE=2G RUSTC_WRAPPER=$(mise which sccache) rpmbuild --rebuild --define "_rpmdir $PWD/dist" dist/*.src.rpm
-      # Stopping the server of `sccache` finishes its writes and prints what it did; a write that fails only counts there, so the warning shows it on the page of the run.
+      # Stopping the server of `sccache` finishes its writes and prints what it did; a write that fails only counts there, so the warning shows it on the page of the run. A build that failed before it compiled anything started no server, which leaves nothing to stop.
       - run: |
-          stats=$($(mise which sccache) --stop-server)
+          stats=$($(mise which sccache) --stop-server) || { echo "sccache ran no server, as when the build failed before it compiled"; exit 0; }
           echo "$stats"
           errors=$(echo "$stats" | awk '/^Cache write errors/ { print $NF }')
           [ "${errors:-0}" -eq 0 ] || echo "::warning::sccache failed $errors writes to its cache"
@@ -214,7 +214,7 @@ jobs:
       - id: build
         run: SCCACHE_DIR=$PWD/.sccache SCCACHE_CACHE_SIZE=2G RUSTC_WRAPPER=$(mise which sccache) scripts/package/deb upstream
       - run: |
-          stats=$($(mise which sccache) --stop-server)
+          stats=$($(mise which sccache) --stop-server) || { echo "sccache ran no server, as when the build failed before it compiled"; exit 0; }
           echo "$stats"
           errors=$(echo "$stats" | awk '/^Cache write errors/ { print $NF }')
           [ "${errors:-0}" -eq 0 ] || echo "::warning::sccache failed $errors writes to its cache"
@@ -326,7 +326,7 @@ jobs:
         env:
           GITHUB_TOKEN: {% raw %}${{ github.token }}{% endraw +%}
       - run: |
-          stats=$($(mise which sccache) --stop-server)
+          stats=$($(mise which sccache) --stop-server) || { echo "sccache ran no server, as when the build failed before it compiled"; exit 0; }
           echo "$stats"
           errors=$(echo "$stats" | awk '/^Cache write errors/ { print $NF }')
           [ "${errors:-0}" -eq 0 ] || echo "::warning::sccache failed $errors writes to its cache"

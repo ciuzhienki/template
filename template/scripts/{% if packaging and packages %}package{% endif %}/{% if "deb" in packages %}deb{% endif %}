@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# Builds the Debian package of the upstream project from its source in <source>, at UPSTREAM_REF of upstream.env, into dist/, on the release of Debian or Ubuntu that the package is for. The control and rules of packaging/deb/ become debian/ of the source, beside a changelog of one entry and a copyright with the license of Cargo.toml; the Description of control becomes the summary and the description that scripts/describe gives, and `dpkg-buildpackage` builds the package that control names, whose Depends comes from the libraries that the binary links. As root, as in CI, it first installs the Build-Depends of control with `apt-get build-dep`; otherwise `dpkg-buildpackage` says what is missing. Rust comes from the PATH, such as from rustup, rather than from the release, whose Rust may be too old.
+# Builds the Debian package of the upstream project from its source in <source>, at UPSTREAM_REF of upstream.env, into dist/, on the release of Debian or Ubuntu that the package is for. The control and rules of packaging/deb/ become debian/ of the source, beside a changelog of one entry and a copyright with the license of Cargo.toml; the Description of control becomes the summary and the description that scripts/describe gives, and `dpkg-buildpackage` builds the package that control names, whose Depends comes from the libraries that the binary links. As root, as in CI, it first updates the index of APT and installs the Build-Depends of control with `apt-get build-dep`; otherwise `dpkg-buildpackage` says what is missing. Rust comes from the PATH, such as from rustup, rather than from the release, whose Rust may be too old.
 #
 # The version names the release after a ~, as 0.1.0-1~debian.13~trixie, so that each release has a package of its own, which sorts below the same version without it, and the codename at its end says the suite of the APT repository that scripts/publish-apt puts it in. A branch makes a snapshot, as 0.1.0~20261206git1a2b3c4-1~debian.13~trixie.
 #
@@ -81,6 +81,8 @@ EOF
 } >"$source/debian/copyright"
 
 if ((EUID == 0)) && command -v apt-get >/dev/null; then
+  # The index of an update minutes before may name a version that the mirror has since replaced, as a security update does.
+  apt-get update -q >/dev/null
   (cd "$source" && DEBIAN_FRONTEND=noninteractive apt-get build-dep -y ./ >/dev/null)
 fi
 # No package of the debug symbols, which no repository here publishes.

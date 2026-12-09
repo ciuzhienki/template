@@ -53,17 +53,12 @@ jobs:
           COPR_WEBHOOK: {% raw %}${{ secrets.COPR_WEBHOOK }}{% endraw +%}
 {% if "deb" in packages %}
 
-  pages:
-    needs: release
+  # The site of the APT repository, as the artifact github-pages of this run, which deploy-pages alone reads. It uploads beside the release, in a job before the deploy: deploy-pages looks the artifact up once, and right after the upload, in the same job, it may not find it yet (actions/deploy-pages#451). A deploy that failed then runs again alone, on the same artifact.
+  site:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      pages: write
-      id-token: write
       actions: read
-    environment:
-      name: github-pages
-      url: {% raw %}${{ steps.deploy.outputs.page_url }}{% endraw +%}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -74,6 +69,18 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
+
+  pages:
+    needs: [release, site]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: {% raw %}${{ steps.deploy.outputs.page_url }}{% endraw +%}
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v5
 {% endif %}
