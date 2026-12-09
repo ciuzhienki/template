@@ -1,14 +1,36 @@
 #!/usr/bin/env bash
-# The job of scripts/test for a Rust project on GitHub Actions: the workflow, lint:actions, and check:history.
+# The job of scripts/test for a Rust library on GitHub Actions: the workflow, lint:actions, and check:history, and the library, the root of a workspace, with its documentation and its example.
 set -euo pipefail
 # shellcheck source=scripts/jobs/common
 . "$(dirname "$0")/common"
 begin
 
-render github --data 'languages=["rust"]'
+render github --data 'languages=["rust"]' --data rust_kind=lib
 setup github
-check github .config/mise/conf.d/github.toml .config/jactionlint.yaml .github/workflows/ci.yml
+check github .config/mise/conf.d/github.toml .config/jactionlint.yaml .github/workflows/ci.yml src/lib.rs
 dir=$tmp/github
+[[ ! -e $dir/src/main.rs ]] && grep -qxF '[workspace.lints.clippy]' "$dir/Cargo.toml" && grep -qxF '[lints]' "$dir/Cargo.toml" ||
+  fail "github: the library has src/main.rs, or is not the root of a workspace whose lints it takes"
+if command -v cargo >/dev/null; then
+  (
+    cd "$dir" &&
+      cargo clippy --offline --quiet --all-targets -- --deny warnings &&
+      CARGO_NET_OFFLINE=true mise run --quiet check:doc >/dev/null 2>&1 &&
+      CARGO_NET_OFFLINE=true mise run --quiet test:doc >/dev/null 2>&1 &&
+      printf '\npub fn undocumented() {}\n' >>src/lib.rs &&
+      ! cargo clippy --offline --quiet -- --deny warnings 2>/dev/null &&
+      git checkout -q -- src/lib.rs
+  ) || fail "github: the library does not pass clippy, check:doc, and test:doc, or passes an item without documentation"
+  log I "github builds the library, its documentation, and its example"
+  # A project without a manifest keeps the src/lib.rs that it has.
+  mkdir -p "$tmp/kept-lib/src"
+  (
+    cd "$tmp/kept-lib" &&
+      echo '//! Mine.' >src/lib.rs &&
+      bash "$src/starters/rust" demo-lib lib none 2>/dev/null &&
+      [[ $(<src/lib.rs) == '//! Mine.' && ! -e src/main.rs ]]
+  ) || fail "github: the Rust starter replaces a src/lib.rs that exists"
+fi
 grep -q 'rustup component add clippy rustfmt llvm-tools-preview' "$dir/.github/workflows/ci.yml" ||
   fail "github: the workflow does not install the components of Rust"
 ! grep -q 'wasm32' "$dir/.github/workflows/ci.yml" || fail "github: the workflow adds the target of the browser to a project that does not build for it"

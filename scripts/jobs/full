@@ -35,7 +35,7 @@ mkdir "$tmp/holder"
   cd "$tmp/full" &&
     bash "$src/starters/cmake" demo_app 2>/dev/null &&
     bash "$src/starters/python" demo-app 2>/dev/null &&
-    bash "$src/starters/rust" demo-app web 2>/dev/null &&
+    bash "$src/starters/rust" demo-app bin web 2>/dev/null &&
     bash "$src/starters/license" mit 2>/dev/null &&
     [[ -z $(git status --porcelain) ]]
 ) || fail "full: a starter changes or fails on a project that has its file"

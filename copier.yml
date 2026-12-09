@@ -39,6 +39,7 @@ _tasks:
         "bash",
         "{{ _copier_conf.src_path }}/starters/rust",
         "{{ project_slug }}",
+        "{{ rust_kind }}",
         "{{ dioxus }}",
       ]
     when: "{{ _copier_operation == 'copy' and 'rust' in languages }}"
@@ -167,16 +168,25 @@ languages:
   default: []
   when: "{{ not packaging }}"
 
+rust_kind:
+  type: str
+  help: Does the Rust code build a program or a library?
+  choices:
+    A program, from src/main.rs: bin
+    A library, from src/lib.rs: lib
+  default: bin
+  when: "{{ 'rust' in languages }}"
+
 dioxus:
   type: str
-  help: Is the Rust code a Dioxus app, and of which kind?
+  help: Is the Rust program a Dioxus app, and of which kind?
   # Quoted, since YAML reads a bare No as false.
   choices:
     "No": none
     A web app: web
     A fullstack app, with a server: fullstack
   default: none
-  when: "{{ 'rust' in languages }}"
+  when: "{{ 'rust' in languages and rust_kind == 'bin' }}"
 
 web:
   type: bool

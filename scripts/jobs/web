@@ -62,7 +62,7 @@ mkdir -p "$tmp/kept/src"
 (
   cd "$tmp/kept" &&
     echo 'fn main() {}' >src/main.rs &&
-    bash "$src/starters/rust" demo-app web 2>/dev/null &&
+    bash "$src/starters/rust" demo-app bin web 2>/dev/null &&
     [[ $(<src/main.rs) == 'fn main() {}' ]] &&
     grep -q '^web = ' Cargo.toml
 ) || fail "web: the Rust starter replaces a src/main.rs that exists"

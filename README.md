@@ -89,7 +89,7 @@ The tools of the template are in `.config/mise/conf.d/`, at their latest version
 
 Install Git, with your name and email set, `curl`, `jq`, and mise, and activate mise in your shell. Install Copier with `mise use -g copier`. The tasks need WSL or Git Bash on Windows.
 
-The copy writes the manifest of each language with its toolchain, so install that first: CMake with a compiler for C++, `uv` for Python, or `rustup` for Rust, with its `llvm-tools-preview` component, since `test:rust` runs the tests with coverage. A `dioxus` app also needs the `wasm32-unknown-unknown` target, and Chromium for its accessibility test.
+The copy writes the manifest of each language with its toolchain, so install that first: CMake with a compiler for C++, `uv` for Python, or `rustup` for Rust, with its `llvm-tools-preview` component, since `test:rust` runs the tests with coverage. A `dioxus` app also needs the `wasm32-unknown-unknown` target, and Chromium for its accessibility test. The Rust code builds a program, from `src/main.rs`, or a library, from `src/lib.rs`, whose `check:doc` builds its documentation and fails on any warning; either is the root of a workspace, so that a package added beside it, such as one of benchmarks, takes its lints with `[lints] workspace = true`.
 
 <!-- The commands that lead to one visible result, with what confirms that they worked. Outline any security considerations, if applicable. -->
 
@@ -179,7 +179,7 @@ mise run update:template -- --recopy
 mise run check:template
 ```
 
-`--skip-answered`, which `mise run update:template` also passes, asks the questions that the project has not answered yet, which needs a terminal; without one, as in a script or for an agent, pass `--defaults` instead (`mise run update:template -- --defaults`), which takes their defaults. Then compare `.copier-answers.yml` with the last commit, since an answer that is no longer a choice falls back to its default.
+`--skip-answered`, which `mise run update:template` also passes, asks the questions that the project has not answered yet, which needs a terminal; without one, as in a script or for an agent, pass `--defaults` instead (`mise run update:template -- --defaults`), which takes their defaults. Then compare `.copier-answers.yml` with the last commit, since an answer that is no longer a choice falls back to its default, and a new question takes its default, such as `rust_kind`, a program, for a library that must say `--data rust_kind=lib`.
 
 Remove with `git rm` each file that the check reports as no longer in the template. `copier recopy`, which `--recopy` runs, merges nothing and overwrites every managed file; the update then brings back your lines outside the managed regions, file by file, except in a file whose regions changed in number, which it names, and where you bring them back from the diff with `git checkout -p`. Review the diff either way.
 

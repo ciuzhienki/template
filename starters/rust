@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Creates the Rust package of a new project with cargo init, which writes the latest edition that the installed toolchain supports, with an empty description that scripts/description fills, and denies the Clippy lints of code that panics or drops an error. A Dioxus app also gets the latest dioxus crate, the features of its platform, and a first component; a full-stack one also refuses a release build with both features, whose server breaks hydration.
+# Creates the Rust package of a new project with cargo init, a program in src/main.rs or a library in src/lib.rs, which writes the latest edition that the installed toolchain supports, with an empty description that scripts/description fills. The package is the root of a workspace too, whose packages, such as one of tools or benchmarks added later, take its lints with [lints] workspace = true: the Clippy lints of code that panics or drops an error, denied. A library documents what it exports, with an example that runs as a test. A Dioxus app also gets the latest dioxus crate, the features of its platform, and a first component; a full-stack one also refuses a release build with both features, whose server breaks hydration.
 #
-# usage: rust <name> <none|web|fullstack>
+# usage: rust <name> <bin|lib> <none|web|fullstack>
 set -euo pipefail
 
 # The script that prints a line in the format of the logs, found before any cd.
@@ -12,26 +12,35 @@ fail() {
   exit 1
 }
 
-(($# == 2)) || fail "usage: rust <name> <none|web|fullstack>"
+(($# == 3)) && [[ $2 == bin || $2 == lib ]] || fail "usage: rust <name> <bin|lib> <none|web|fullstack>"
+kind=$2 platform=$3
 # A project that the template is applied to owns its manifest, as it does the files of _skip_if_exists.
 if [[ -e Cargo.toml ]]; then
-  if [[ $2 == none ]]; then
+  if [[ $platform == none ]]; then
     log W "keeps the existing Cargo.toml and src/main.rs"
   else
     log W "keeps the existing Cargo.toml and src/main.rs (hint: verify dioxus features and run mise run check:dioxus)"
   fi
   exit 0
 fi
-main=0
+main=0 lib=0
 [[ ! -e src/main.rs ]] || main=1
+[[ ! -e src/lib.rs ]] || lib=1
 command -v cargo >/dev/null || fail "cargo not found (hint: install Rust with rustup)"
-cargo init --quiet --vcs none --name "$1"
+args=()
+[[ $kind == bin ]] || args=(--lib)
+cargo init --quiet --vcs none --name "$1" "${args[@]}"
 # The description, which `mise run fmt` then writes from README.md, as scripts/description does.
 awk '{ print } !done && /^edition = / { print "description = \"\""; done = 1 }' Cargo.toml >Cargo.toml.new && mv Cargo.toml.new Cargo.toml
-# A panic stops the program where a message could say what went wrong; .clippy.toml lets tests panic.
 cat >>Cargo.toml <<'EOF'
 
-[lints.clippy]
+[lints]
+workspace = true
+
+[workspace]
+
+# A panic stops the program where a message could say what went wrong; .clippy.toml lets tests panic.
+[workspace.lints.clippy]
 expect_used = "deny"
 indexing_slicing = "deny"
 let_underscore_must_use = "deny"
@@ -43,8 +52,38 @@ unreachable = "deny"
 unwrap_used = "deny"
 EOF
 
+if [[ $kind == lib ]] && ((lib)); then
+  log W "keeps the existing src/lib.rs"
+elif [[ $kind == lib ]]; then
+  cat >src/lib.rs <<EOF
+//! What the library does, in a sentence or two, which its documentation opens with.
+
+// Every item that the library exports has documentation, which \`mise run check:doc\` builds.
+#![warn(missing_docs)]
+
+/// Adds two numbers.
+///
+/// \`\`\`
+/// assert_eq!(${1//-/_}::add(2, 2), 4);
+/// \`\`\`
+pub fn add(left: u64, right: u64) -> u64 {
+    left + right
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_two_numbers() {
+        assert_eq!(add(2, 2), 4);
+    }
+}
+EOF
+fi
+
 guard=''
-case $2 in
+case $platform in
 none) exit 0 ;;
 web)
   features='default = ["web"]
@@ -64,7 +103,7 @@ compile_error!(
 
 '
   ;;
-*) fail "unknown Dioxus platform '$2'" ;;
+*) fail "unknown Dioxus platform '$platform'" ;;
 esac
 cargo add --quiet dioxus
 printf '\n[features]\n%s\n' "$features" >>Cargo.toml
