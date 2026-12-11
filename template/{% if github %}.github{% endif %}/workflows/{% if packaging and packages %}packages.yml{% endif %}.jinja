@@ -1,5 +1,5 @@
 # TEMPLATE MANAGED
-# Builds every package of {{ upstream_title }} at UPSTREAM_REF of upstream.env, each in a job of its own, and keeps each as an artifact of the run, which release.yml publishes, all of them in a release, and besides, the RPM through Copr, which builds it anew, and the Debian packages as an APT repository on GitHub Pages; ci.yml calls it. A run for a tag, which builds only when no run of CI passed on its commit before, reads no cache, so that what it publishes builds from nothing; every run saves what it built, a failed one too.
+# Builds every package of {{ upstream_title }} at UPSTREAM_REF of upstream.env, each in a job of its own, and keeps each as an artifact of the run, which release.yml publishes, all of them in a release, and besides, the RPM through Copr, which builds it anew, and the Debian packages as an APT repository on GitHub Pages; ci.yml calls it. Once every package of a release of {{ upstream_title }} built, the job mark says so for the tree of files, so that main takes them after the merge rather than build them again. A run for a tag, which builds only when no run of CI passed on its commit before, reads no cache, so that what it publishes builds from nothing; every run saves what it built, a failed one too.
 name: Packages
 
 on:
@@ -347,3 +347,25 @@ jobs:
             dist/*.msi
             dist/*.exe
 {% endif %}
+{% set built = (["flatpak"] if "flatpak" in packages else []) + (["rpm"] if "rpm" in packages else []) + (["deb", "apt", "apt-check"] if "deb" in packages else []) + (["windows"] if "windows" in packages else []) %}
+
+  # The mark that every package of a release of {{ upstream_title }} built from these files, the artifact packages-passed-<tree>, which scripts/ci-tree finds: ci.yml then takes these packages on main after the merge rather than build them again, and the run of a tag publishes them. Not for a branch of {{ upstream_title }}, whose packages change with it{% if "deb" in packages %}, nor for a run without APT_SIGNING_KEY, as of Dependabot, whose APT repository a tag could not publish{% endif %}.
+  mark:
+    needs: [{{ built | join(", ") }}]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - id: tree
+        run: scripts/ci-tree -m packages-passed >>"$GITHUB_OUTPUT"
+      - id: release
+        run: . ./upstream.env && [[ $UPSTREAM_REF == v[0-9]*{% if "deb" in packages %} && $SIGNED == true{% endif %} ]] && echo "release=true" >>"$GITHUB_OUTPUT" || true
+{% if "deb" in packages %}
+        env:
+          SIGNED: {% raw %}${{ secrets.APT_SIGNING_KEY != '' }}{% endraw +%}
+{% endif %}
+      - uses: actions/upload-artifact@v7
+        if: steps.release.outputs.release == 'true'
+        with:
+          name: packages-passed-{% raw %}${{ steps.tree.outputs.tree }}{% endraw +%}
+          path: {% raw %}${{ steps.tree.outputs.file }}{% endraw +%}

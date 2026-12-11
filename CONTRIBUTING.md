@@ -87,7 +87,7 @@ The tools of a project are `latest`, or `lts` for Node.js, its images `latest`, 
 Commit by the [rules of a project](README.md#change-the-project), and run `mise run ci` before opening a pull request. To release, run this on `main`. Copier copies and updates from the latest tag, and from the branch only while there is none:
 
 ```sh
-mise run release && git push --follow-tags
+mise run bump && git push && mise run release && git push --follow-tags
 ```
 
 <!-- Optional. The rules that a change could break without a test failing, and what breaks. -->

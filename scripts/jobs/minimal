@@ -30,6 +30,26 @@ check minimal .copier-answers.yml .config/mise/conf.d/base.toml .config/vale/acc
 grep -qx 'Open an issue before adding a feature; pull requests are welcome for other changes\.' "$tmp/minimal/README.md" ||
   fail "minimal: README.md should carry the default contributing text when CONTRIBUTING.md is omitted"
 [[ ! -e $tmp/minimal/scripts/timed && ! -e $tmp/minimal/scripts/elapsed ]] || fail "minimal: scripts/timed and scripts/elapsed are modes of scripts/log"
+# Without CI on GitHub, a release runs ci itself, once for the files: not where the last ci that passed on a clean working tree, which leaves the tree in .git/ci-passed, had the same files, and again where it had others. The stand-in for mise records each run of ci that the release asks for.
+mkdir "$tmp/minimal-bin"
+cat >"$tmp/minimal-bin/mise" <<STUB
+#!/usr/bin/env bash
+if [[ \$* == "run ci" ]]; then echo ci >>"$tmp/minimal-ci.log"; exit 0; fi
+exec "$(command -v mise)" "\$@"
+STUB
+chmod +x "$tmp/minimal-bin/mise"
+(
+  cd "$tmp/minimal" &&
+    mise run --quiet ci >/dev/null 2>&1 &&
+    [[ $(<.git/ci-passed) == $(git rev-parse 'HEAD^{tree}') ]] &&
+    PATH=$tmp/minimal-bin:$PATH scripts/release 2>/dev/null &&
+    [[ $(git tag) == v0.1.0 && ! -e $tmp/minimal-ci.log ]] &&
+    git tag -d v0.1.0 >/dev/null &&
+    echo stale >.git/ci-passed &&
+    PATH=$tmp/minimal-bin:$PATH scripts/release 2>/dev/null &&
+    [[ $(git tag) == v0.1.0 && $(wc -l <"$tmp/minimal-ci.log") == 1 ]] &&
+    git tag -d v0.1.0 >/dev/null
+) || fail "minimal: ci leaves no mark of the tree that passed, or a release without CI on GitHub runs ci again on it, or not on other files"
 # A managed file that the template no longer has, as a script left behind where an update moved it, fails check/template.
 (
   cd "$tmp/minimal" &&

@@ -284,127 +284,9 @@ disable = ["MD033"]
     git checkout -q -- .
 ) || fail "full: check/template does not enforce owned, region-managed, and managed files"
 
-# The first release tags the initial commit; the next puts the version of every manifest into the last commit while no remote has it, or else commits it as a release of its own, and a release again tags that commit once CI passed on it. A release refuses a file not yet added, and runs ci first and stops when it fails; here a stand-in for mise records the run of ci, which needs the network for the build of the documents, and passes on every other command, such as those of the hooks, and a stand-in for gh answers what CI made of the commit on GitHub, as GH_CI says.
-mkdir "$tmp/bin"
-cat >"$tmp/bin/mise" <<EOF
-#!/usr/bin/env bash
-if [[ \$* == "run ci" ]]; then echo ci >>"$tmp/ci.log"; exit "\${CI_STATUS:-0}"; fi
-exec "$(command -v mise)" "\$@"
-EOF
-cat >"$tmp/bin/gh" <<STUB
-#!/usr/bin/env bash
-echo "\$*" >>"$tmp/gh.log"
-# GH_OFF: a gh that fails, as without a network; GH_QUEUE: a file of states that it answers with in turn, before GH_CI.
-[[ -z \${GH_OFF:-} ]] || exit 1
-if [[ -s \${GH_QUEUE:-/dev/null} ]]; then
-  head -n 1 "\$GH_QUEUE"
-  sed -i 1d "\$GH_QUEUE"
-  exit 0
-fi
-echo "\${GH_CI:-success}"
-STUB
-chmod +x "$tmp/bin/mise" "$tmp/bin/gh"
-release_path=$tmp/bin:$PATH
-(
-  cd "$tmp/full" &&
-    export PATH=$release_path &&
-    scripts/check/version &&
-    touch untracked.md &&
-    ! scripts/release 2>/dev/null &&
-    rm untracked.md &&
-    ! GH_OFF=1 CI_STATUS=1 scripts/release 2>/dev/null &&
-    [[ -z $(git tag) ]] &&
-    scripts/release 2>/dev/null &&
-    [[ $(git tag) == v0.1.0 ]] &&
-    printf '\n- A note.\n' >>CONTRIBUTING.md &&
-    git commit -qam 'feat: add a note' &&
-    git update-ref refs/remotes/origin/main HEAD &&
-    released=$(scripts/release 2>&1) &&
-    [[ $released == *"git push --force-with-lease"* ]] &&
-    [[ $(git log -1 --format=%s) == 'feat: add a note' && $(git rev-list --count v0.1.0..HEAD) == 1 && -z $(git tag --points-at HEAD) ]] &&
-    scripts/check/version &&
-    ! GH_CI=none RELEASE_WAIT=0 scripts/release 2>/dev/null &&
-    ! GH_CI=running RELEASE_WAIT=0 scripts/release 2>/dev/null &&
-    ! GH_CI=failure RELEASE_WAIT=0 scripts/release 2>/dev/null &&
-    [[ -z $(git tag --points-at HEAD) ]] &&
-    scripts/release 2>/dev/null &&
-    [[ $(git describe --tags) == v0.1.1 && $(git log -1 --format=%s) == 'feat: add a note' ]] &&
-    git commit -q --allow-empty -m 'feat!: drop the note' &&
-    scripts/release 2>/dev/null &&
-    [[ $(git log -1 --format=%s) == 'feat!: drop the note' && $(git rev-list --count v0.1.1..HEAD) == 1 ]] &&
-    scripts/check/version &&
-    scripts/version/rust 0.1.1 &&
-    ! scripts/check/version 2>/dev/null &&
-    git checkout -q -- . &&
-    scripts/release 2>/dev/null &&
-    [[ $(git describe --tags) == v0.2.0 ]] &&
-    [[ $(scripts/version/rust) == 0.2.0 && $(scripts/version/python) == 0.2.0 && $(scripts/version/cmake) == 0.2.0 ]] &&
-    scripts/check/version &&
-    [[ -z $(git status --porcelain --untracked-files=no) && $(wc -l <"$tmp/ci.log") == 3 ]]
-) || fail "full: the releases do not run ci, do not commit the versions and then tag them, or tag where CI has not passed"
-log I "full releases v0.1.0, v0.1.1 for a pushed feature in a commit of its own, and v0.2.0 for a breaking change in its commit, each tag after CI"
-
-# The release that follows a push waits for the run of CI, which GitHub starts a few seconds later, and tags once it passes, without running ci again: ci ran once more for the version, none for the tag.
-(
-  cd "$tmp/full" &&
-    export PATH=$release_path &&
-    remote=$(git rev-parse refs/remotes/origin/main) &&
-    git commit -q --allow-empty -m 'fix: wait for CI' &&
-    scripts/release 2>/dev/null &&
-    git update-ref refs/remotes/origin/main HEAD &&
-    printf 'none\nrunning\nrunning\n' >"$tmp/gh.queue" &&
-    GH_QUEUE=$tmp/gh.queue RELEASE_POLL=1 scripts/release 2>/dev/null &&
-    [[ ! -s $tmp/gh.queue && $(git describe --tags) == v0.2.1 && $(wc -l <"$tmp/ci.log") == 4 ]] &&
-    git tag -d v0.2.1 >/dev/null &&
-    printf 'running\n' >"$tmp/gh.queue" &&
-    ! GH_QUEUE=$tmp/gh.queue RELEASE_WAIT=0 scripts/release 2>/dev/null &&
-    [[ -z $(git tag --points-at HEAD) ]] &&
-    git reset -q --hard v0.2.0 &&
-    git update-ref refs/remotes/origin/main "$remote"
-) || fail "full: a release does not wait for CI after a push, or runs ci again for the tag"
-log I "full waits for CI on a pushed commit and tags it without running ci again"
-
-# The metainfo of AppStream, which the project has here from v0.2.0 on, without <releases>: check/version wants the release of the tag in it, and a release adds the next one first, in a <releases> of its own, with the indentation of the file.
-(
-  cd "$tmp/full" &&
-    export PATH=$release_path &&
-    mkdir -p packaging &&
-    printf '<?xml version="1.0" encoding="UTF-8"?>\n<component type="desktop-application">\n  <id>org.example.demo_app</id>\n</component>\n' \
-      >packaging/org.example.demo_app.metainfo.xml &&
-    git add packaging &&
-    [[ $(scripts/version/metainfo) == none ]] &&
-    ! scripts/check/version 2>/dev/null &&
-    scripts/version/metainfo 0.2.0 &&
-    [[ $(scripts/version/metainfo) == 0.2.0 ]] &&
-    scripts/version/metainfo 0.2.0 &&
-    [[ $(grep -c '<release ' packaging/org.example.demo_app.metainfo.xml) == 1 ]] &&
-    git commit -qam 'feat: describe the app to software centers' &&
-    scripts/check/version &&
-    scripts/release 2>/dev/null &&
-    scripts/release 2>/dev/null &&
-    [[ $(git describe --tags) == v0.2.1 && $(scripts/version/metainfo) == 0.2.1 ]] &&
-    sed -n '/<releases>/,/<\/releases>/p' packaging/org.example.demo_app.metainfo.xml | sed 's/ date="[^"]*"//' |
-    diff - <(printf '  <releases>\n    <release version="0.2.1"/>\n    <release version="0.2.0"/>\n  </releases>\n') >/dev/null
-) || fail "full: version/metainfo does not read or add the release of the metainfo"
-log I "full adds the release of v0.2.1 to the metainfo"
-
-# A release whose CI fails: without the tag, check/version takes the next version, which the last commit took, also after a fix on top of it, and a release again then tags the fix with that version, without another commit; manifests ahead of both still fail.
-(
-  cd "$tmp/full" &&
-    export PATH=$release_path &&
-    git tag -d v0.2.1 >/dev/null &&
-    scripts/check/version &&
-    git commit -q --allow-empty -m 'fix: mend the release' &&
-    scripts/check/version &&
-    scripts/release 2>/dev/null &&
-    [[ $(git tag --points-at HEAD) == v0.2.1 && $(git log -1 --format=%s) == 'fix: mend the release' ]] &&
-    git tag -d v0.2.1 >/dev/null &&
-    scripts/version/rust 0.3.0 &&
-    ! scripts/check/version 2>/dev/null &&
-    git checkout -q -- . &&
-    git tag -a v0.2.1 -m v0.2.1
-) || fail "full: check/version does not take the version of a release whose tag waits, or a release again does not tag the fix"
-log I "full checks a release before its tag, and tags the fix after it"
+# The releases of the project rendered above, in a file of their own for its length.
+# shellcheck source=scripts/jobs/full-releases
+. "$(dirname "$0")/full-releases"
 
 # The description of README.md, with the Markdown of a link and of code, goes as plain text into the manifests and the answers of Copier, also over an answer that Copier folded onto two lines, which check/template renders the same with, and the name and summary of the metainfo into the desktop file; lint:description fails until fmt:description writes them, and a release gives the text to GitHub, here the stand-in for gh. More Markdown fails.
 # shellcheck disable=SC2016 # The backticks of Markdown, not commands.
@@ -437,7 +319,7 @@ log I "full checks a release before its tag, and tags the fix after it"
     git commit -qam 'fix: describe the demo' &&
     git remote add origin https://github.com/example/demo-app.git &&
     : >"$tmp/gh.log" &&
-    scripts/release 2>/dev/null &&
+    scripts/release bump 2>/dev/null &&
     scripts/release 2>/dev/null &&
     [[ $(git describe --tags) == v0.2.2 ]] &&
     grep -qxF 'repo edit --description A demo of "quotes" & links, from more code.' "$tmp/gh.log" &&

@@ -1,7 +1,7 @@
 # region TEMPLATE MANAGED
 # endregion
 {% if packaging and packages %}
-# Runs `mise run ci`, and builds every package of {{ upstream_title }} at UPSTREAM_REF of upstream.env with packages.yml: on every change, every week, since a new runtime or the main branch of {{ upstream_title }} can break a build, and when the Update workflow starts it. For a tag such as v0.1.0-1, it publishes them with release.yml: those that the run for the push of its commit to main built and checked, which `mise run release` waits for before it tags; only without such a run, as for a tag pushed by hand before CI passed, does the run for the tag check and build everything itself, from no cache.
+# Runs `mise run ci`, once for each tree of files, and builds every package of {{ upstream_title }} at UPSTREAM_REF of upstream.env with packages.yml: on every change, every week, since a new runtime or the main branch of {{ upstream_title }} can break a build, and when the Update workflow starts it. A push to main takes the packages of a run that built them from the same files, as before the merge of a pull request, rather than build them again. For a tag such as v0.1.0-1, it publishes them with release.yml: those that the run for the push of its commit to main built and checked, or took, which `mise run release` waits for before it tags; only without such a run, as for a tag pushed by hand before CI passed, does the run for the tag check and build everything itself, from no cache.
 {% endif %}
 name: CI
 
@@ -36,6 +36,7 @@ jobs:
     uses: ./.github/workflows/passed.yml
 
 {% endif %}
+  # `mise run ci`, once for each tree of files: a run on the same files as a run of this repository that passed, which scripts/ci-tree finds, such as main after the merge of a pull request or a run of the schedule, skips every step after it.
   check:
 {% if packaging and packages %}
     needs: passed
@@ -44,6 +45,10 @@ jobs:
 {% endif %}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      # For the artifacts that scripts/ci-tree lists.
+      actions: read
 {% if "rust" in languages %}
     env:
       # A smaller cache; CI builds each commit once, which incremental builds do not pay for.
@@ -55,26 +60,63 @@ jobs:
         with:
           # For check:history.
           fetch-depth: 0
+      - id: tree
+        run: scripts/ci-tree >>"$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: {% raw %}${{ github.token }}{% endraw +%}
 {% if "rust" in languages %}
-      - run: |
+      - if: steps.tree.outputs.passed == ''
+        run: |
           rustup component add clippy rustfmt llvm-tools-preview
 {% if dioxus != "none" %}
           rustup target add wasm32-unknown-unknown
 {% endif %}
       - uses: Swatinem/rust-cache@v2
+        if: steps.tree.outputs.passed == ''
 {% endif %}
       - uses: jdx/mise-action@v5
+        if: steps.tree.outputs.passed == ''
 {% if packaging and packages %}
         with:
           cache: {% raw %}${{ !startsWith(github.ref, 'refs/tags/') }}{% endraw +%}
 {% endif %}
-      - run: mise run init
-      - run: mise run ci
+      - if: steps.tree.outputs.passed == ''
+        run: mise run init
+      - if: steps.tree.outputs.passed == ''
+        run: mise run ci
+      # The mark of the tree that passed, which scripts/ci-tree finds in the runs after this one.
+      - uses: actions/upload-artifact@v7
+        if: steps.tree.outputs.passed == ''
+        with:
+          name: ci-passed-{% raw %}${{ steps.tree.outputs.tree }}{% endraw +%}
+          path: {% raw %}${{ steps.tree.outputs.file }}{% endraw +%}
 {% if packaging and packages %}
 
+  # For a push to main: a run of this repository that built every package of a release of {{ upstream_title }} from the same files, which packages.yml marks, and passed whole, with every job that tests the packages after it, as a pull request or a branch of the Update workflow before its merge, so that main does not build them again; the artifact packages-from-<ID> names that run, whose packages passed.yml then has the run of the tag publish. Not for a run of the schedule or one started by hand, which build anew, to find what a new runtime or toolchain breaks.
+  reuse:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: {% raw %}${{ steps.tree.outputs.passed }}{% endraw +%}
+    steps:
+      - uses: actions/checkout@v7
+      - id: tree
+        run: scripts/ci-tree -s packages-passed >>"$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: {% raw %}${{ github.token }}{% endraw +%}
+      - uses: actions/upload-artifact@v7
+        if: steps.tree.outputs.passed != ''
+        with:
+          name: packages-from-{% raw %}${{ steps.tree.outputs.passed }}{% endraw +%}
+          path: {% raw %}${{ steps.tree.outputs.file }}{% endraw +%}
+
   packages:
-    needs: passed
-    if: {% raw %}${{ !cancelled() && !needs.passed.outputs.run }}{% endraw +%}
+    needs: [passed, reuse]
+    if: {% raw %}${{ !cancelled() && !needs.passed.outputs.run && !needs.reuse.outputs.run }}{% endraw +%}
     uses: ./.github/workflows/packages.yml
 {% if "deb" in packages %}
     secrets:

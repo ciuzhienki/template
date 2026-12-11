@@ -30,14 +30,15 @@ setup packaging
 check packaging .copr/Makefile .gitattributes .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env packaging/rpm/demo-app.spec packaging/windows/demo-app.wxs \
   packaging/deb/{control,rules} scripts/package/{srpm,deb,flatpak,windows} scripts/check/flatpak scripts/update/{upstream,crates,runtime,propose} scripts/publish/{release,apt,winget} scripts/{flatpak-image,describe} \
   .github/workflows/{ci,packages,release,update}.yml
-# A release tags v<version>-<release> of the spec, once UPSTREAM_REF is the tag of that version, and runs ci first, which the stand-in for mise of the job full records; the first one tags the initial commit, as main has no other before it.
+# A release tags v<version>-<release> of the spec, once UPSTREAM_REF is the tag of that version and CI passed on the commit on GitHub, as the stand-in for gh answers, without running ci, which the stand-in for mise records as the job full does; the first one tags the initial commit, as main has no other before it.
 mkdir "$tmp/packaging-bin"
 cat >"$tmp/packaging-bin/mise" <<STUB
 #!/usr/bin/env bash
 if [[ \$* == "run ci" ]]; then echo ci >>"$tmp/packaging-ci.log"; exit 0; fi
 exec "$(command -v mise)" "\$@"
 STUB
-chmod +x "$tmp/packaging-bin/mise"
+printf '#!/usr/bin/env bash\necho success\n' >"$tmp/packaging-bin/gh"
+chmod +x "$tmp/packaging-bin/mise" "$tmp/packaging-bin/gh"
 pkg_path=$tmp/packaging-bin:$PATH
 # The stand-ins for curl, gh, goreleaser, flatpak, and the tools of Debian of the tests below, set before any subshell changes PATH.
 curl_path=$tmp/packaging-curl:$PATH
@@ -60,8 +61,8 @@ deb_path=$tmp/packaging-deb:$PATH
     git commit -qam 'fix: rebuild the package' &&
     scripts/release 2>/dev/null &&
     [[ $(git describe --tags) == v0.1.0-2 ]] &&
-    [[ $(wc -l <"$tmp/packaging-ci.log") == 2 ]]
-) || fail "packaging: the releases do not refuse a branch, tag again what is tagged, or do not tag v<version>-<release>"
+    [[ ! -e $tmp/packaging-ci.log ]]
+) || fail "packaging: the releases do not refuse a branch, tag again what is tagged, do not tag v<version>-<release>, or run ci"
 
 # describe reads the name, the summary, and the plain paragraphs of the AppStream file that the upstream project tracks, past its translations, the name of its developer, and the description of a release, and refuses a list; without one, UPSTREAM_NAME as the name, and the description of Cargo.toml, and then UPSTREAM_NAME.
 dup=$tmp/packaging-describe
@@ -355,6 +356,33 @@ else
 fi
 
 # A packaging project may select a subset of package formats, such as Windows alone, without RPM or Flatpak files.
+# packages.yml marks a tree whose packages of a release built, from every job that builds or checks them, and only with the key of the APT repository; main after the merge takes those of the marked run in ci.yml, and the tag publishes them through passed.yml.
+wf=$dir/.github/workflows
+# shellcheck disable=SC2016 # The variables of the workflows, which the shell does not expand.
+{ grep -qxF '    needs: [flatpak, rpm, deb, apt, apt-check, windows]' "$wf/packages.yml" &&
+  grep -qF '&& $SIGNED == true ]]' "$wf/packages.yml" &&
+  grep -qF 'run: scripts/ci-tree -s packages-passed >>"$GITHUB_OUTPUT"' "$wf/ci.yml" &&
+  grep -qF 'name: packages-from-${{ steps.tree.outputs.passed }}' "$wf/ci.yml" &&
+  grep -qF 'if: ${{ !cancelled() && !needs.passed.outputs.run && !needs.reuse.outputs.run }}' "$wf/ci.yml" &&
+  grep -qF 'select(startswith("packages-from-"))' "$wf/passed.yml"; } ||
+  fail "packaging: the workflows do not mark the packages of a tree, take them on main, or publish them for the tag"
+# The step of passed.yml that gives the run whose packages the tag publishes: the run of the commit, or the run that its artifact packages-from-<ID> names while none of the artifacts of that run has expired, else none; and none where GitHub does not answer. The stand-in for gh gives the artifacts of a run from ARTIFACTS_<ID>, through the filter that it gets.
+awk '/^      - id: built$/ { f = 1 } f && /^        env:$/ { exit } f && p { sub(/^          /, ""); print } f && /^        run: \|$/ { p = 1 }' "$wf/passed.yml" >"$tmp/passed-built"
+mkdir "$tmp/passed-gh"
+cat >"$tmp/passed-gh/gh" <<'STUB'
+#!/usr/bin/env bash
+[[ -z ${GH_OFF:-} && $1 == api && $2 =~ ^repos/example/demo/actions/runs/([0-9]+)/artifacts$ && $3 == --jq ]] || exit 1
+var=ARTIFACTS_${BASH_REMATCH[1]}
+jq -r "$4" <<<"${!var:-{\"artifacts\":[]\}}"
+STUB
+chmod +x "$tmp/passed-gh/gh"
+built() { (cd "$tmp" && : >out && PATH=$tmp/passed-gh:$PATH GITHUB_REPOSITORY=example/demo GITHUB_OUTPUT=$tmp/out RUN=5 bash -e passed-built >/dev/null && cat out); }
+{
+  [[ $(built) == run=5 ]] &&
+    [[ $(ARTIFACTS_5='{"artifacts":[{"name":"ci-passed-x"},{"name":"packages-from-3"}]}' ARTIFACTS_3='{"artifacts":[{"name":"rpm-fc45-x86_64","expired":false}]}' built) == run=3 ]] &&
+    [[ $(ARTIFACTS_5='{"artifacts":[{"name":"packages-from-3"}]}' ARTIFACTS_3='{"artifacts":[{"name":"rpm-fc45-x86_64","expired":true}]}' built) == run= ]] &&
+    [[ $(GH_OFF=1 built) == run= ]]
+} || fail "packaging: passed.yml does not publish the packages of the run of the commit, or of the run that it took them from, or publishes expired ones"
 render packaging-win --data 'project_name=Demo App Packaging' --data upstream=https://git.example.com:8443/demo-app.git --data 'packages=["windows"]'
 win=$tmp/packaging-win
 [[ ! -e $win/.copr && ! -e $win/.gitattributes && ! -e $win/packaging/rpm && ! -e $win/packaging/flatpak && ! -e $win/scripts/package/srpm && ! -e $win/scripts/package/flatpak && ! -e $win/scripts/update/crates && ! -e $win/scripts/update/runtime && ! -e $win/scripts/flatpak-image && ! -e $win/packaging/deb && ! -e $win/scripts/package/deb && ! -e $win/scripts/publish/apt ]] ||
@@ -364,7 +392,8 @@ win=$tmp/packaging-win
 setup packaging-win
 check packaging-win .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env packaging/windows/demo-app.wxs \
   scripts/package/windows scripts/update/{upstream,propose} scripts/publish/{release,winget} .github/workflows/{ci,packages,release,update}.yml
-! grep -qE 'flatpak|rpm|runtime|deb|apt|pages' "$win/.github/workflows/packages.yml" "$win/.github/workflows/update.yml" "$win/.github/workflows/release.yml" ||
+{ ! grep -qE 'flatpak|rpm|runtime|deb|apt|pages|SIGNED' "$win/.github/workflows/packages.yml" "$win/.github/workflows/update.yml" "$win/.github/workflows/release.yml" &&
+  grep -qxF '    needs: [windows]' "$win/.github/workflows/packages.yml"; } ||
   fail "packaging: the workflows of windows alone build, update, or publish a Flatpak, an RPM, or a Debian package"
 (
   cd "$win" &&
