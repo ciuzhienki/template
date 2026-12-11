@@ -28,7 +28,7 @@ grep -qx 'Maintainer: test <test@example\.com>' "$dir/packaging/deb/control" ||
   fail "packaging: the Debian control does not name the maintainer of Git, user.name <user.email>"
 setup packaging
 check packaging .copr/Makefile .gitattributes .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env packaging/rpm/demo-app.spec packaging/windows/demo-app.wxs \
-  packaging/deb/{control,rules} scripts/package/{srpm,deb,flatpak,windows} scripts/update/{upstream,crates,runtime,propose} scripts/publish/{release,apt,winget} scripts/{flatpak-image,describe} \
+  packaging/deb/{control,rules} scripts/package/{srpm,deb,flatpak,windows} scripts/check/flatpak scripts/update/{upstream,crates,runtime,propose} scripts/publish/{release,apt,winget} scripts/{flatpak-image,describe} \
   .github/workflows/{ci,packages,release,update}.yml
 # A release tags v<version>-<release> of the spec, once UPSTREAM_REF is the tag of that version, and runs ci first, which the stand-in for mise of the job full records; the first one tags the initial commit, as main has no other before it.
 mkdir "$tmp/packaging-bin"
@@ -270,6 +270,27 @@ chmod +x "$tmp/packaging-flatpak"/*
     ! grep -q '^flatpak-builder ' "$tmp/packaging-flatpak.log" &&
     rm -r .flatpak-builder
 ) || fail "packaging: package/flatpak does not lint the manifest and the build as Flathub does, or builds after a manifest that fails $(cat "$dir/.flatpak-builder/lint-exceptions.json" 2>/dev/null)"
+
+# check/flatpak checks the manifest, with the linter on PATH, else that of org.flatpak.Builder, else the image of Flathub in docker or podman; without any it fails, which `mise run check:flatpak` runs, and it takes the exceptions of package/flatpak.
+mkdir -p "$tmp/packaging-nolint" "$tmp/packaging-engine"
+for tool in bash env sed awk mkdir printf dirname date cat git; do ln -sf "$(command -v "$tool")" "$tmp/packaging-nolint/$tool"; done
+printf '#!/usr/bin/env bash\necho "docker $*" >>"%s"\n' "$tmp/packaging-engine.log" >"$tmp/packaging-engine/docker"
+chmod +x "$tmp/packaging-engine"/*
+(
+  cd "$dir" &&
+    rm -f "$tmp/packaging-lint-fails" "$tmp/packaging-flatpak.log" &&
+    PATH=$flatpak_path LINT_FAILS=$tmp/packaging-lint-fails scripts/check/flatpak 2>/dev/null &&
+    grep -q ' manifest packaging/flatpak/com.example.git.demo_app.yml$' "$tmp/packaging-flatpak.log" &&
+    ! grep -q '^flatpak-builder ' "$tmp/packaging-flatpak.log" &&
+    touch "$tmp/packaging-lint-fails" &&
+    ! PATH=$flatpak_path LINT_FAILS=$tmp/packaging-lint-fails scripts/check/flatpak 2>/dev/null &&
+    ! PATH=$tmp/packaging-nolint scripts/check/flatpak 2>"$tmp/packaging-nolint.log" &&
+    grep -q ' E check/flatpak: no flatpak-builder-lint' "$tmp/packaging-nolint.log" &&
+    PATH=$tmp/packaging-engine:$tmp/packaging-nolint scripts/check/flatpak 2>/dev/null &&
+    grep -q "^docker run --rm --volume $dir:/mnt:z --workdir /mnt ghcr.io/flathub/flatpak-builder-lint:latest --exceptions --user-exceptions /mnt/.flatpak-builder/lint-exceptions.json manifest /mnt/packaging/flatpak/com.example.git.demo_app.yml\$" "$tmp/packaging-engine.log" &&
+    ! scripts/check/flatpak bundle 2>/dev/null &&
+    rm -r .flatpak-builder
+) || fail "packaging: check/flatpak does not check the manifest with a linter, a container as the last resort, or fail without one"
 
 # package/deb builds only on a release of Debian or Ubuntu, which names the version, and says so elsewhere; CI builds on each.
 mkdir -p "$tmp/packaging-deb"

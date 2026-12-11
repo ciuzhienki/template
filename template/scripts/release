@@ -6,6 +6,8 @@
 #
 # The tag publishes, so it comes only after CI has passed on the commit that it marks: a release that sets the manifests commits them and stops, and check:version allows the version, the next one that the commits since the last tag call for, until the tag. Run this again once CI passes on it: the manifests then have the version, so it commits nothing and tags. With `gh`, it asks GitHub whether CI passed on the commit, and refuses to tag one that it has not; without, it warns. If CI fails, commit the fix, push it, and run this again, which tags the fix with the same version. No tag waits on this machine, where a push that takes the tags along, such as the Sync of VS Code, would publish it.
 #
+# The checks run once for each commit: the first run, which sets the version, runs ci on the files with it, before the commit; the second tags a commit on which CI has passed on GitHub, which runs the same `mise run ci`, so that it runs ci again only where it cannot ask GitHub. It asks before it runs anything, and so fails at once where no CI has run, or has failed, on the commit. Where CI still runs, or has not yet started on a commit that a remote has, it waits, up to RELEASE_WAIT seconds, 3600 by default, 0 for no wait, asking every RELEASE_POLL seconds, 10 by default, so that `git push && mise run release` does it all.
+#
 # usage: release
 set -euo pipefail
 
@@ -48,8 +50,11 @@ if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
   log I "nothing to release since $tag"
   exit 0
 fi
-mise run ci || fail "mise run ci fails (hint: fix the checks, then commit and release again)"
+run_ci() {
+  mise run ci || fail "mise run ci fails (hint: fix the checks, then commit and release again)"
+}
 
+changed=0
 if ((released)); then
   shopt -s nullglob
   # A module that fails leaves the others set, so the tracked files go back on any failure.
@@ -57,34 +62,60 @@ if ((released)); then
   for module in scripts/version/*; do
     "$module" "$version"
   done
-  git add -u
-  if ! git diff --cached --quiet; then
-    # The version goes into the last commit, even one that a remote has, which the push then replaces: a commit that only sets a version says nothing that the tag does not.
-    push="git push"
-    [[ -z $(git for-each-ref --contains HEAD refs/remotes) ]] || push="git push --force-with-lease, as a remote has the commit that it replaces,"
-    git commit -q --amend --no-edit
-    trap - EXIT
-    log I "$tag: committed in \"$(git log -1 --format=%s)\" ($("$DIR/log" elapsed "$start" $$)) (hint: $push then once CI passes on $(git rev-parse --short HEAD), mise run release again, which tags it)"
-    exit 0
-  fi
-  trap - EXIT
+  [[ -z $(git status --porcelain --untracked-files=no) ]] || changed=1
 fi
-# What CI made of the commit on GitHub, in the runs of ci.yml for a push to a branch; a run for a tag already publishes.
+if ((changed)); then
+  # ci checks the files with the version, which the commit then holds.
+  run_ci
+  git add -u
+  # The version goes into the last commit, even one that a remote has, which the push then replaces: a commit that only sets a version says nothing that the tag does not.
+  push="git push"
+  [[ -z $(git for-each-ref --contains HEAD refs/remotes) ]] || push="git push --force-with-lease, as a remote has the commit that it replaces,"
+  git commit -q --amend --no-edit
+  trap - EXIT
+  log I "$tag: committed in \"$(git log -1 --format=%s)\" ($("$DIR/log" elapsed "$start" $$)) (hint: $push, then mise run release again, which waits for CI on $(git rev-parse --short HEAD) and tags it)"
+  exit 0
+fi
+trap - EXIT
+
+# What CI made of the commit on GitHub, in the runs of ci.yml for a push to a branch; a run for a tag already publishes. Prints none, running, success, or failure; fails where GitHub cannot be asked.
+ci_state() {
+  [[ -f .github/workflows/ci.yml ]] && command -v gh >/dev/null &&
+    gh run list --commit "$(git rev-parse HEAD)" --workflow ci.yml --json event,headBranch,status,conclusion --jq '
+      [.[] | select(.event == "push" and (.headBranch | startswith("v") | not))]
+      | if length == 0 then "none"
+        elif any(.status != "completed") then "running"
+        elif all(.conclusion == "success") then "success"
+        else "failure" end' 2>/dev/null
+}
 commit=$(git rev-parse --short HEAD)
-if [[ -f .github/workflows/ci.yml ]] && command -v gh >/dev/null &&
-  state=$(gh run list --commit "$(git rev-parse HEAD)" --workflow ci.yml --json event,headBranch,status,conclusion --jq '
-    [.[] | select(.event == "push" and (.headBranch | startswith("v") | not))]
-    | if length == 0 then "none"
-      elif any(.status != "completed") then "running"
-      elif all(.conclusion == "success") then "success"
-      else "failure" end' 2>/dev/null); then
+if state=$(ci_state); then
+  limit=${RELEASE_WAIT:-3600}
+  begin=$SECONDS
+  told=0
+  while :; do
+    pending=0
+    case $state in
+    running) pending=1 ;;
+    # A run starts a few seconds after the push, so give one a minute where a remote has the commit.
+    none) [[ -n $(git for-each-ref --contains HEAD refs/remotes) ]] && ((SECONDS - begin < 60)) && pending=1 ;;
+    esac
+    ((pending && SECONDS - begin < limit)) || break
+    ((told)) || log I "waiting for CI on $commit, which is $state (hint: RELEASE_WAIT=0 does not wait)"
+    told=1
+    sleep "${RELEASE_POLL:-10}"
+    state=$(ci_state) || fail "cannot ask GitHub again whether CI passed on $commit"
+  done
   case $state in
   success) ;;
-  none) fail "CI has not run on $commit (hint: git push, then release again once CI passes)" ;;
+  none) fail "CI has not run on $commit (hint: git push, then release again)" ;;
   running) fail "CI still runs on $commit (hint: release again once it passes)" ;;
   *) fail "CI fails on $commit (hint: fix it, push, and release again)" ;;
   esac
+  log I "CI passed on $commit on GitHub, which runs the same mise run ci, so it does not run here"
 else
+  # Nothing else says that the commit passes.
+  run_ci
   log W "cannot ask GitHub whether CI passed on $commit (hint: make sure that it did before you push the tag)"
 fi
 git tag -a "$tag" -m "$tag"

@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks the Flatpak as Flathub checks a submission and every update, with `flatpak-builder-lint`: the manifest in packaging/flatpak/, which needs no build, so that `mise run check:flatpak`, which `mise run ci` runs, catches a manifest that Flathub would refuse, or the OSTree repo that flatpak-builder wrote, which scripts/package/flatpak checks after the build. It takes the linter that is on PATH, the one of org.flatpak.Builder, the Flatpak with which Flathub builds, or else the image ghcr.io/flathub/flatpak-builder-lint, which docker or podman runs; Flathub supports no other way, as the linter needs its patched AppStream, Flatpak, and flatpak-builder. Without any of them it fails, as a check that may not run is one that nobody reads: a warning passes where the linter is missing, and Flathub refuses the manifest later. It leaves out what the build of Flathub alone passes, which mirrors the screenshots to its own server, and the branch of a module, which a release replaces with a tag and its commit, in .flatpak-builder/lint-exceptions.json.
+#
+# usage: check/flatpak [manifest | repo <dir>]
+#   manifest  check the manifest (default)
+#   repo      check the OSTree repo in <dir>, such as repo/
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" check/flatpak "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+kind=${1:-manifest}
+case $kind in
+manifest) (($# <= 1)) || fail "usage: check/flatpak [manifest | repo <dir>]" ;;
+repo) (($# == 2)) || fail "usage: check/flatpak [manifest | repo <dir>]" ;;
+*) fail "usage: check/flatpak [manifest | repo <dir>]" ;;
+esac
+cd "$ROOT"
+manifests=(packaging/flatpak/*.yml)
+[[ ${#manifests[@]} == 1 && -f ${manifests[0]} ]] || fail "packaging/flatpak/ holds no manifest, or more than one"
+manifest=${manifests[0]}
+id=$(sed -n 's/^id: *//p' "$manifest")
+[[ -n $id ]] || fail "$manifest has no id"
+target=$manifest
+[[ $kind == manifest ]] || target=${2%/}
+
+# What the linter runs as, and where it sees the project: a container sees it as /mnt.
+lint=()
+prefix=
+if command -v flatpak-builder-lint >/dev/null; then
+  lint=(flatpak-builder-lint)
+elif command -v flatpak >/dev/null && flatpak info org.flatpak.Builder >/dev/null 2>&1; then
+  # The Flatpak sees the project, unlike /tmp.
+  lint=(flatpak run --command=flatpak-builder-lint org.flatpak.Builder)
+else
+  for engine in docker podman; do
+    if command -v "$engine" >/dev/null; then
+      # z: relabel the project for the container on a host with SELinux, which it would otherwise not read.
+      lint=("$engine" run --rm --volume "$ROOT:/mnt:z" --workdir /mnt ghcr.io/flathub/flatpak-builder-lint:latest)
+      prefix=/mnt/
+      break
+    fi
+  done
+fi
+((${#lint[@]})) || fail "no flatpak-builder-lint, org.flatpak.Builder, docker, or podman, so nothing checks the Flatpak as Flathub does (hint: flatpak install flathub org.flatpak.Builder)"
+
+exceptions=(appstream-external-screenshot-url appstream-screenshots-not-mirrored-in-ostree)
+mapfile -t -O 2 exceptions < <(awk '/^ *- name:/ { name = $3 } /^ +branch:/ { print "module-" name "-source-git-branch" }' "$manifest")
+mkdir -p .flatpak-builder
+printf '{"%s": [%s]}\n' "$id" "$(printf '"%s", ' "${exceptions[@]}" | sed 's/, $//')" >.flatpak-builder/lint-exceptions.json
+lint+=(--exceptions --user-exceptions "${prefix}.flatpak-builder/lint-exceptions.json")
+# Annotations on the page of the run, in GitHub Actions.
+[[ -z ${GITHUB_ACTIONS:-} ]] || lint+=(--gha-format)
+"${lint[@]}" "$kind" "$prefix$target" || fail "$target fails the linter of Flathub, which prints why above"
+log I "$target passes the linter of Flathub"

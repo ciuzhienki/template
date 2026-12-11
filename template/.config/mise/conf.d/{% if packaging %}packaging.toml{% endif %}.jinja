@@ -17,6 +17,11 @@ run = "scripts/package/deb"
 
 {% endif %}
 {% if "flatpak" in packages %}
+# A task of the check group, which `mise run ci` runs, though the build is not, but the pre-commit hook does not, as the linter needs the network, and a container image where it is not installed: the manifest alone, with the linter of Flathub.
+[tasks."check:flatpak"]
+description = "Check the Flatpak manifest in packaging/flatpak/ with flatpak-builder-lint, as Flathub checks a submission, without a build"
+run = "scripts/lint/flatpak"
+
 [tasks."package:flatpak"]
 description = "Build the Flatpak of the manifest in packaging/flatpak/ into dist/, with flatpak-builder"
 run = "scripts/package/flatpak"

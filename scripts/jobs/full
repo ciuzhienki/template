@@ -294,6 +294,13 @@ EOF
 cat >"$tmp/bin/gh" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >>"$tmp/gh.log"
+# GH_OFF: a gh that fails, as without a network; GH_QUEUE: a file of states that it answers with in turn, before GH_CI.
+[[ -z \${GH_OFF:-} ]] || exit 1
+if [[ -s \${GH_QUEUE:-/dev/null} ]]; then
+  head -n 1 "\$GH_QUEUE"
+  sed -i 1d "\$GH_QUEUE"
+  exit 0
+fi
 echo "\${GH_CI:-success}"
 STUB
 chmod +x "$tmp/bin/mise" "$tmp/bin/gh"
@@ -305,7 +312,7 @@ release_path=$tmp/bin:$PATH
     touch untracked.md &&
     ! scripts/release 2>/dev/null &&
     rm untracked.md &&
-    ! CI_STATUS=1 scripts/release 2>/dev/null &&
+    ! GH_OFF=1 CI_STATUS=1 scripts/release 2>/dev/null &&
     [[ -z $(git tag) ]] &&
     scripts/release 2>/dev/null &&
     [[ $(git tag) == v0.1.0 ]] &&
@@ -316,9 +323,9 @@ release_path=$tmp/bin:$PATH
     [[ $released == *"git push --force-with-lease"* ]] &&
     [[ $(git log -1 --format=%s) == 'feat: add a note' && $(git rev-list --count v0.1.0..HEAD) == 1 && -z $(git tag --points-at HEAD) ]] &&
     scripts/check/version &&
-    ! GH_CI=none scripts/release 2>/dev/null &&
-    ! GH_CI=running scripts/release 2>/dev/null &&
-    ! GH_CI=failure scripts/release 2>/dev/null &&
+    ! GH_CI=none RELEASE_WAIT=0 scripts/release 2>/dev/null &&
+    ! GH_CI=running RELEASE_WAIT=0 scripts/release 2>/dev/null &&
+    ! GH_CI=failure RELEASE_WAIT=0 scripts/release 2>/dev/null &&
     [[ -z $(git tag --points-at HEAD) ]] &&
     scripts/release 2>/dev/null &&
     [[ $(git describe --tags) == v0.1.1 && $(git log -1 --format=%s) == 'feat: add a note' ]] &&
@@ -333,9 +340,29 @@ release_path=$tmp/bin:$PATH
     [[ $(git describe --tags) == v0.2.0 ]] &&
     [[ $(scripts/version/rust) == 0.2.0 && $(scripts/version/python) == 0.2.0 && $(scripts/version/cmake) == 0.2.0 ]] &&
     scripts/check/version &&
-    [[ -z $(git status --porcelain --untracked-files=no) && $(wc -l <"$tmp/ci.log") == 9 ]]
+    [[ -z $(git status --porcelain --untracked-files=no) && $(wc -l <"$tmp/ci.log") == 3 ]]
 ) || fail "full: the releases do not run ci, do not commit the versions and then tag them, or tag where CI has not passed"
 log I "full releases v0.1.0, v0.1.1 for a pushed feature in a commit of its own, and v0.2.0 for a breaking change in its commit, each tag after CI"
+
+# The release that follows a push waits for the run of CI, which GitHub starts a few seconds later, and tags once it passes, without running ci again: ci ran once more for the version, none for the tag.
+(
+  cd "$tmp/full" &&
+    export PATH=$release_path &&
+    remote=$(git rev-parse refs/remotes/origin/main) &&
+    git commit -q --allow-empty -m 'fix: wait for CI' &&
+    scripts/release 2>/dev/null &&
+    git update-ref refs/remotes/origin/main HEAD &&
+    printf 'none\nrunning\nrunning\n' >"$tmp/gh.queue" &&
+    GH_QUEUE=$tmp/gh.queue RELEASE_POLL=1 scripts/release 2>/dev/null &&
+    [[ ! -s $tmp/gh.queue && $(git describe --tags) == v0.2.1 && $(wc -l <"$tmp/ci.log") == 4 ]] &&
+    git tag -d v0.2.1 >/dev/null &&
+    printf 'running\n' >"$tmp/gh.queue" &&
+    ! GH_QUEUE=$tmp/gh.queue RELEASE_WAIT=0 scripts/release 2>/dev/null &&
+    [[ -z $(git tag --points-at HEAD) ]] &&
+    git reset -q --hard v0.2.0 &&
+    git update-ref refs/remotes/origin/main "$remote"
+) || fail "full: a release does not wait for CI after a push, or runs ci again for the tag"
+log I "full waits for CI on a pushed commit and tags it without running ci again"
 
 # The metainfo of AppStream, which the project has here from v0.2.0 on, without <releases>: check/version wants the release of the tag in it, and a release adds the next one first, in a <releases> of its own, with the indentation of the file.
 (
