@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks the nginx server blocks that OpenTofu renders, offline, as the pre-commit hook needs: each *.nginx.conf.tftpl that scripts/ls-files lists, rendered with the values that nginx.samples.json beside it gives under its file name, such as {"www.nginx.conf.tftpl": {"domain": "example.org", "port": 8443}}, by `tofu console` in an empty directory, which loads neither the configuration nor its state. A commit that stages a template or a samples file checks all of them, since one may depend on another.
+#
+# The blocks go into the http context of a main configuration of the check's own, which sets what a main configuration usually does, such as server_tokens off, with a certificate made for the run in place of every one that a block names, the ports of their listen directives moved to 20000 and above, as nginx binds them even to test, and every path that nginx writes in a temporary directory. `nginx -t` then checks their syntax, where the machine has nginx, and gixy their security, at medium severity and above, without the rules that it is given and without ~/.config/gixy. The main configuration of the server, with its modules and paths, is checked only where it runs, as by `nginx -t` before nginx reloads; so is a block that includes a file of the server.
+#
+# usage: lint/nginx [<rule>[,<rule>...]]
+#   rule  a rule of gixy to skip, such as proxy_buffering_off for a server that streams
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" lint/nginx "$2"; }
+cd "$ROOT"
+
+fail() {
+  log E "$1"
+  exit 1
+}
+(($# <= 1)) && [[ ${1:-} != -* ]] || {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+skips=${1:-}
+
+IFS= read -r -d '' _ < <(scripts/ls-files '*.nginx.conf.tftpl' '*nginx.samples.json') || exit 0
+templates=()
+while IFS= read -r -d '' file; do
+  templates+=("$file")
+done < <(LS_FILES='' scripts/ls-files '*.nginx.conf.tftpl')
+((${#templates[@]})) || exit 0
+for tool in tofu jq openssl; do
+  command -v "$tool" >/dev/null || fail "$tool not found (hint: mise install, or install it with the package manager of the system)"
+done
+# The binary itself, not the shim of mise, which needs the home directory that gixy runs without.
+gixy=$(mise which gixy 2>/dev/null) || fail "gixy not found (hint: mise install)"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/conf.d" "$tmp/empty" "$tmp/home" "$tmp/temp"
+
+status=0
+while IFS= read -r dir; do
+  samples=$dir/nginx.samples.json
+  if [[ ! -f $samples ]]; then
+    log E "$dir has nginx templates but no nginx.samples.json (hint: give the values of each template under its file name, as the header of scripts/lint/nginx shows)"
+    status=1
+    continue
+  fi
+  names=()
+  for template in "${templates[@]}"; do
+    [[ ${template%/*} == "$dir" || ($dir == . && $template != */*) ]] || continue
+    name=${template##*/}
+    if jq -e --arg name "$name" 'has($name)' "$samples" >/dev/null; then
+      names+=("$name")
+    else
+      log E "$samples has no values for $name (hint: add them under its file name)"
+      status=1
+    fi
+  done
+  ((${#names[@]})) || continue
+  # One run of `tofu console` renders every template of the directory, each with its values, as one JSON object in Base64, which no escape of an HCL string changes.
+  expression=$(jq -rn --arg dir "$ROOT/$dir" --arg samples "$ROOT/$samples" --args \
+    '"base64encode(jsonencode({ for name in \($ARGS.positional | tojson) : name => templatefile(format(\"%s/%s\", \($dir | tojson), name), jsondecode(file(\($samples | tojson)))[name]) }))"' \
+    "${names[@]}")
+  if ! output=$(cd "$tmp/empty" && tofu console -no-color <<<"$expression" 2>&1); then
+    printf '%s\n' "$output" >&2
+    log E "$dir: a template does not render with its values of nginx.samples.json"
+    status=1
+    continue
+  fi
+  rendered=$(jq -r . <<<"$output" | base64 -d)
+  while IFS= read -r name; do
+    jq -r --arg name "$name" '.[$name]' <<<"$rendered" >"$tmp/conf.d/${dir//\//%}%${name%.tftpl}"
+  done < <(jq -r 'keys[]' <<<"$rendered")
+done < <(printf '%s\n' "${templates[@]}" | sed -E 's|/[^/]*$||; t; s|.*|.|' | sort -u)
+((status == 0)) || exit 1
+
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=lint-nginx \
+  -keyout "$tmp/key.pem" -out "$tmp/cert.pem" 2>/dev/null || fail "openssl cannot make a certificate"
+for file in "$tmp"/conf.d/*; do
+  # A listen port p moves to 20000 + p mod 40000, a socket of unix: stays; every certificate becomes that of the run.
+  awk -v cert="$tmp/cert.pem" -v key="$tmp/key.pem" '
+    $1 == "listen" && $2 !~ /^unix:/ && match($0, /listen[ \t]+([^ \t;]*:)?[0-9]+/) {
+      head = substr($0, 1, RSTART + RLENGTH - 1)
+      port = head
+      sub(/.*[^0-9]/, "", port)
+      $0 = substr(head, 1, length(head) - length(port)) (20000 + port % 40000) substr($0, RSTART + RLENGTH)
+    }
+    $1 ~ /^ssl_(certificate|trusted_certificate|client_certificate)$/ { sub(/[^ \t].*/, $1 " " cert ";") }
+    $1 == "ssl_certificate_key" { sub(/[^ \t].*/, $1 " " key ";") }
+    { print }
+  ' "$file" >"$file.new"
+  mv "$file.new" "$file"
+done
+cat >"$tmp/nginx.conf" <<EOF
+worker_processes 1;
+pid $tmp/nginx.pid;
+error_log stderr;
+events {}
+http {
+    server_tokens off;
+    access_log off;
+    client_body_temp_path $tmp/temp/client_body;
+    proxy_temp_path $tmp/temp/proxy;
+    fastcgi_temp_path $tmp/temp/fastcgi;
+    uwsgi_temp_path $tmp/temp/uwsgi;
+    scgi_temp_path $tmp/temp/scgi;
+    ssl_certificate $tmp/cert.pem;
+    ssl_certificate_key $tmp/key.pem;
+    include $tmp/conf.d/*;
+}
+EOF
+
+# The output only of a check that fails: the nginx of this machine may be newer than that of the server, and warns of a directive that the older one needs.
+if command -v nginx >/dev/null; then
+  output=$(nginx -t -e stderr -p "$tmp/" -c "$tmp/nginx.conf" 2>&1) || {
+    printf '%s\n' "$output" >&2
+    log E "nginx -t fails on a server block, in conf.d/ as <directory>%<template> (hint: a directive that the nginx of this machine lacks needs its module, such as nginx-mod-stream)"
+    status=1
+  }
+else
+  log W "nginx not found, so only gixy checks the server blocks (hint: install nginx with the package manager of the system)"
+fi
+output=$(HOME=$tmp/home "$gixy" -ll ${skips:+--skips "$skips"} "$tmp/nginx.conf" 2>&1) || {
+  printf '%s\n' "$output" >&2
+  log E "gixy found a problem in a server block (hint: fix it, or skip its rule in nginx_skips of [vars] in mise.toml, with the reason)"
+  status=1
+}
+exit "$status"

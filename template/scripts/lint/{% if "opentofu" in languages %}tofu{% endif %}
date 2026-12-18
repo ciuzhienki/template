@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks the OpenTofu files that scripts/ls-files lists, offline, as the pre-commit hook needs: their format with tofu fmt, and each directory that holds a .tf file with tflint, its bundled rules of Terraform, and .tflint.hcl of the root, which it names so that no ~/.tflint.hcl changes the result. tofu validate needs the providers, which check:tofu downloads.
+#
+# usage: lint/tofu
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" lint/tofu "$2"; }
+cd "$ROOT"
+
+(($# == 0)) || {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+files=()
+while IFS= read -r -d '' file; do
+  files+=("$file")
+done < <(scripts/ls-files '*.tf' '*.tfvars' '*.tftest.hcl')
+((${#files[@]})) || exit 0
+for tool in tofu tflint; do
+  command -v "$tool" >/dev/null || {
+    log E "$tool not found (hint: mise install)"
+    exit 1
+  }
+done
+
+status=0
+tofu fmt -check -diff "${files[@]}" || {
+  log E "a file is not formatted as tofu fmt formats it (hint: mise run fmt:tofu)"
+  status=1
+}
+# tflint lints a directory, each module on its own, the modules that it calls from there included.
+while IFS= read -r dir; do
+  tflint --chdir="$dir" --config="$ROOT/.tflint.hcl" --format=compact || {
+    log E "$dir: tflint found a problem (hint: fix it, or turn its rule off below the region of .tflint.hcl)"
+    status=1
+  }
+done < <(printf '%s\n' "${files[@]}" | grep '\.tf$' | sed -E 's|/[^/]*$||; t; s|.*|.|' | sort -u)
+exit "$status"

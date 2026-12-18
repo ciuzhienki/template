@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Validates each root module of OpenTofu after `tofu init`, which installs dependencies without updating the lock file or accessing the backend.
+#
+# usage: check/tofu [<dir>...]
+#   dir  a root module, such as infra (default: none)
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" check/tofu "$2"; }
+cd "$ROOT"
+
+[[ ${1:-} != -* ]] || {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+command -v tofu >/dev/null || {
+  log E "tofu not found (hint: mise install)"
+  exit 1
+}
+
+status=0
+for dir in "$@"; do
+  if [[ ! -d $dir ]]; then
+    log W "$dir does not exist, so nothing is validated there (hint: name the root modules in tofu_dirs of [vars] in mise.toml)"
+    continue
+  fi
+  output=$(tofu -chdir="$dir" init -backend=false -input=false -lockfile=readonly -no-color 2>&1) || {
+    printf '%s\n' "$output" >&2
+    log E "$dir: tofu init fails (hint: check the network or update and commit .terraform.lock.hcl if provider selections changed)"
+    status=1
+    continue
+  }
+  output=$(tofu -chdir="$dir" validate -no-color 2>&1) || {
+    printf '%s\n' "$output" >&2
+    log E "$dir: tofu validate fails"
+    status=1
+  }
+done
+exit "$status"

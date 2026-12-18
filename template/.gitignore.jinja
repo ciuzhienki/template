@@ -22,6 +22,16 @@ CMakeUserPresets.json
 node_modules/
 *.tsbuildinfo
 {% endif %}
+{% if "opentofu" in languages %}
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
+{% endif %}
 {% if "python" in languages %}
 /.venv/
 __pycache__/

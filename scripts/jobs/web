@@ -7,7 +7,9 @@ begin
 
 render web --data 'languages=["rust"]' --data dioxus=web
 setup web
-check web .config/mise/conf.d/{biome,dioxus,web}.toml .config/biome.base.jsonc .config/stylelint/{stylelint,rules/{focus-outline,nested-media,reduced-motion,state-class}}.mjs biome.jsonc stylelint.config.mjs docs/style/web.md index.html scripts/build/dioxus scripts/check/dioxus scripts/test/a11y scripts/test/a11y.mjs scripts/deploy/dioxus scripts/deploy/ssh scripts/host-arch
+check web .config/mise/conf.d/{biome,dioxus,web}.toml .config/biome.base.jsonc .config/stylelint/{stylelint,rules/{focus-outline,nested-media,reduced-motion,state-class}}.mjs biome.jsonc stylelint.config.mjs docs/style/web.md Dioxus.toml index.html scripts/build/dioxus scripts/check/dioxus scripts/test/a11y scripts/test/a11y.mjs scripts/deploy/dioxus scripts/deploy/ssh scripts/host-arch
+grep -qxF 'title = ""' "$tmp/web/Dioxus.toml" ||
+  fail "web: dx would append its own title to index.html"
 # A build for other browsers than .browserslistrc names starts anew; one for the same browsers keeps its output.
 (
   cd "$tmp/web" &&

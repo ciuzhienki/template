@@ -7,7 +7,7 @@
 
 <!-- The project description. -->
 
-A Copier template of shared tooling and conventions for C++, Python, Rust, and web projects.
+A Copier template of shared tooling and conventions for C++, OpenTofu, Python, Rust, and web projects.
 
 <!-- Optional when this is a supporting repository. The 2 to 5 ideas that the project rests on, each a plain sentence on what it does and by which means. -->
 
@@ -61,13 +61,13 @@ An update should improve what the template looks after without touching your wor
 
 In a mixed file, where you add lines depends on its syntax:
 
-- In `mise.toml`, `.gitignore`, `.vale.ini`, and `stylelint.config.mjs`, add them below the region. A rule of `stylelint` set to `null` is off.
+- In `mise.toml`, `.gitignore`, `.vale.ini`, `.tflint.hcl`, and `stylelint.config.mjs`, add them below the region. A rule of `stylelint` set to `null` is off.
 - In `.rumdl.toml`, keys below the region of a table join that table.
 - In `pandoc.yaml`, add keys outside the regions, and further defaults files to the list `defaults:`.
 - Words for Vale go below the region of `.config/vale/accept.txt`, and `lint:vale` installs them on every run under the name that `Vocab` of `.vale.ini` gives, the slug of the project, so that projects sharing the styles folder of the machine keep their own words.
 - The rules of Vale, the style `House` in `.config/vale/styles/`, are managed; turn one off in a section below the regions of `.vale.ini`, such as with `House.headings = NO`, or add a package of other rules with a line beside `Vocab`, such as `Packages = Microsoft`, which `mise run init` downloads into the styles folder of the machine, with the grammars.
 
-Some managed tasks read settings from `[vars]`, such as `coverage_floor` and `rust_test_args` of `rust.toml`, or `a11y_pages` of `dioxus.toml`, which `[vars]` of `mise.toml` overrides. Otherwise, a task of the same name in `mise.toml` replaces the managed one, such as `check:rust` to check every feature too:
+Some managed tasks read settings from `[vars]`, such as `trivy_severity` of `base.toml`, `coverage_floor` and `rust_test_args` of `rust.toml`, `a11y_pages` of `dioxus.toml`, or `tofu_dirs` and `nginx_skips` of `opentofu.toml`, which `[vars]` of `mise.toml` overrides. Otherwise, a task of the same name in `mise.toml` replaces the managed one, such as `check:rust` to check every feature too:
 
 ```toml
 [tasks."check:rust"]
@@ -89,7 +89,7 @@ The tools of the template are in `.config/mise/conf.d/`, at their latest version
 
 Install Git, with your name and email set, `curl`, `jq`, and mise, and activate mise in your shell. Install Copier with `mise use -g copier`. The tasks need WSL or Git Bash on Windows.
 
-The copy writes the manifest of each language with its toolchain, so install that first: CMake with a compiler for C++, `uv` for Python, or `rustup` for Rust, with its `llvm-tools-preview` component, since `test:rust` runs the tests with coverage. A `dioxus` app also needs the `wasm32-unknown-unknown` target, and Chromium for its accessibility test. The Rust code builds a program, from `src/main.rs`, or a library, from `src/lib.rs`, whose `check:doc` builds its documentation and fails on any warning; either is the root of a workspace, so that a package added beside it, such as one of benchmarks, takes its lints with `[lints] workspace = true`.
+The copy writes the manifest of each language with its toolchain, so install that first: CMake with a compiler for C++, `uv` for Python, or `rustup` for Rust, with its `llvm-tools-preview` component, since `test:rust` runs the tests with coverage. A `dioxus` app also needs the `wasm32-unknown-unknown` target, and Chromium for its accessibility test. For OpenTofu projects, mise installs `tofu`, `tflint`, `gixy`, and `nginxfmt`. Projects with rendered nginx server blocks also need OpenSSL for `lint:nginx`. Install nginx with the system package manager to enable its syntax check. The Rust code builds a program, from `src/main.rs`, or a library, from `src/lib.rs`, whose `check:doc` builds its documentation and fails on any warning; either is the root of a workspace, so that a package added beside it, such as one of benchmarks, takes its lints with `[lints] workspace = true`.
 
 <!-- The commands that lead to one visible result, with what confirms that they worked. Outline any security considerations, if applicable. -->
 
@@ -128,9 +128,17 @@ mise run ci
 
 The commit hooks need no CI service. To stay quick and offline, they scan the staged changes for secrets and run `fmt` and `lint` on the staged files, or on every file when a configuration changes. Tests and coverage wait for `ci`, which `.github/workflows/ci.yml`, a workflow that the project owns, runs on GitHub Actions, once for each tree: a run on the same files as one that passed before, such as `main` after the merge of a pull request, or a run of the schedule, skips it. Run it yourself only in a project without CI; another CI service runs it by the rules in [`docs/style/general.md`](docs/style/general.md#ci). Coverage measures Rust tests, which `test` runs once with coverage and `coverage` reports on: coverage fails below the floor of the project, `vars.coverage_floor` in `mise.toml`, and warns below 80%.
 
+`check` runs Trivy on the files of the project. It looks for fixable vulnerabilities in lock file dependencies and for misconfigurations in files such as Dockerfiles and OpenTofu modules. `vars.trivy_severity` sets which findings fail the check. The default severities are high and critical. To accept a finding, record its ID and reason in `.trivyignore` at the root.
+
+In an OpenTofu project, `fmt:tofu` formats OpenTofu files and `fmt:nginx` uses `nginxfmt` on plain files named `nginx.conf` or `*.nginx.conf`. `lint:tofu` checks the format and runs `tflint` with `.tflint.hcl`. `lint:nginx` renders each `*.nginx.conf.tftpl` server block with the values listed under its file name in the neighboring `nginx.samples.json`. It checks the rendered blocks with `gixy` and, when installed, `nginx -t`. `check:tofu` initializes and validates the root modules listed in `vars.tofu_dirs`, which defaults to `infra`. Initialization leaves the backend and provider lock file alone.
+
+In a `dioxus` project, set the page title in `index.html` and keep `web.app.title` empty in `Dioxus.toml`. The copy sets both for a new app and preserves existing copies of those files.
+
 The description of the project is the paragraph under `<!-- The project description. -->` in `README.md`; to change it, change that paragraph and run `mise run fmt`, which writes it as plain text wherever the project repeats it: the manifests, such as `Cargo.toml`, the `<meta>` tag of `index.html`, the web app manifest, and `.copier-answers.yml`. It writes the name and summary of an AppStream file into the desktop file in the same way. `lint` fails while a file says another text, and `mise run release` gives the text to the repository on GitHub too.
 
 Until the first release, `main` holds only the initial commit: add to it with `git commit --amend`, and push with `--force-with-lease`. Other commits follow [Conventional Commits](https://www.conventionalcommits.org), such as `fix: handle empty input`, and a branch other than `main` is named after its kind of change, of a type of those commits, such as `fix/empty-input` (not `bugfix/empty-input`), or is `release/<version>` or `maintenance/<version>`. The hooks refuse anything else and say what to do. Git does not clone hooks, so run `mise trust && mise install` and `mise run init` in each new clone.
+
+Branches such as `archive/full-site` can serve as read-only snapshots. Start a branch with a conventional prefix from the snapshot if it needs further work.
 
 ### Release
 

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Runs the OpenTofu and nginx tasks of a rendered project on fixtures that need no providers or server.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+render opentofu --data 'languages=["opentofu"]'
+setup opentofu
+check opentofu .config/mise/conf.d/opentofu.toml .tflint.hcl scripts/check/{tofu,trivy} scripts/lint/{nginx,tofu}
+
+cd "$tmp/opentofu"
+mkdir -p infra/templates
+printf 'terraform {\nrequired_version = ">= 1.8"\n}\n' >infra/main.tf
+printf 'server {\nlisten 8080;\nreturn 204;\n}\n' >infra/templates/nginx.conf
+printf "server {\n    listen \${port};\n    return 204;\n}\n" >infra/templates/demo.nginx.conf.tftpl
+printf '{"demo.nginx.conf.tftpl":{"port":8080}}\n' >infra/templates/nginx.samples.json
+
+! mise run --quiet lint:tofu || fail "opentofu: lint:tofu accepts unformatted code"
+mise run --quiet fmt:tofu
+mise run --quiet lint:tofu
+mise run --quiet check:tofu
+mise run --quiet fmt:nginx
+grep -qx '    listen 8080;' infra/templates/nginx.conf ||
+  fail "opentofu: fmt:nginx leaves the plain configuration unformatted"
+# shellcheck disable=SC2016 # The OpenTofu placeholder is literal.
+grep -Fq '${port}' infra/templates/demo.nginx.conf.tftpl ||
+  fail "opentofu: fmt:nginx edits an OpenTofu template"
+mise run --quiet lint:nginx
+printf '{}\n' >infra/templates/nginx.samples.json
+! mise run --quiet lint:nginx || fail "opentofu: lint:nginx accepts a template without sample values"

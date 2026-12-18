@@ -1,0 +1,35 @@
+# TEMPLATE MANAGED
+[tools]
+opentofu = "latest"
+tflint = "latest"
+# `gixy` and the system nginx check the server blocks that OpenTofu renders. `nginxfmt` formats plain nginx configurations.
+"pipx:gixy-next" = "latest"
+"pipx:nginxfmt" = "latest"
+
+[vars]
+# The root modules, which check:tofu initializes and validates, as directories separated by spaces; a [vars] table in mise.toml replaces them.
+tofu_dirs = "infra"
+# The rules of `gixy` that `lint:nginx` skips, separated by commas, such as `proxy_buffering_off` for a server that streams.
+nginx_skips = ""
+
+# Format
+[tasks."fmt:nginx"]
+description = "Format plain nginx configuration files named nginx.conf or *.nginx.conf"
+run = "scripts/ls-files ':(glob)**/nginx.conf' '*.nginx.conf' | xargs -0 -r nginxfmt --"
+
+[tasks."fmt:tofu"]
+run = "scripts/ls-files '*.tf' '*.tfvars' '*.tftest.hcl' | xargs -0 -r tofu fmt"
+
+# Lint
+[tasks."lint:tofu"]
+description = "Check the format of the OpenTofu files, and lint each directory that holds them with tflint and .tflint.hcl, offline"
+run = "scripts/lint/tofu"
+
+[tasks."lint:nginx"]
+description = "Render each *.nginx.conf.tftpl with its values of nginx.samples.json beside it, then check the server blocks with nginx -t and gixy, skipping the rules of vars.nginx_skips"
+run = "scripts/lint/nginx '{{ vars.nginx_skips }}'"
+
+# Check
+[tasks."check:tofu"]
+description = "Initialize each root module of vars.tofu_dirs without its backend, with the providers of its lock file, and validate it"
+run = "scripts/check/tofu {{ vars.tofu_dirs }}"

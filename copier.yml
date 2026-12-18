@@ -9,6 +9,7 @@ _skip_if_exists:
   - .clang-tidy
   - .clippy.toml
   - CONTRIBUTING.md
+  - Dioxus.toml
   - README.md
   - .github/workflows/ci.yml
   - biome.jsonc
@@ -171,6 +172,7 @@ languages:
   help: The languages of the source code; shell scripts are always supported
   choices:
     C and C++: cpp
+    OpenTofu, with the nginx server blocks that it renders: opentofu
     Python: python
     Rust: rust
   default: []

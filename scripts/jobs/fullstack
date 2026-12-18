@@ -7,7 +7,7 @@ begin
 
 render fullstack --data 'languages=["rust"]' --data dioxus=fullstack --data pandoc=true
 setup fullstack
-check fullstack .config/mise/conf.d/{dioxus,pandoc,web}.toml .config/pandoc.base.yaml index.html scripts/build/dioxus scripts/check/dioxus scripts/test/a11y scripts/deploy/dioxus scripts/deploy/ssh scripts/rust-cross \
+check fullstack .config/mise/conf.d/{dioxus,pandoc,web}.toml .config/pandoc.base.yaml Dioxus.toml index.html scripts/build/dioxus scripts/check/dioxus scripts/test/a11y scripts/deploy/dioxus scripts/deploy/ssh scripts/rust-cross \
   scripts/host-arch scripts/update/pandoc pandoc.yaml docs/style/writing.md
 {
   grep -q 'run = "scripts/deploy/dioxus -s release/web"' "$tmp/fullstack/.config/mise/conf.d/dioxus.toml" &&

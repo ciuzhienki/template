@@ -1,0 +1,5 @@
+# region TEMPLATE MANAGED
+# `dx` appends this value to the title in `index.html`. Leave it empty when that file supplies the title.
+[web.app]
+title = ""
+# endregion

@@ -5,7 +5,7 @@ set -euo pipefail
 . "$(dirname "$0")/common"
 begin
 
-render full --data 'languages=["cpp", "python", "rust"]' \
+render full --data 'languages=["cpp", "opentofu", "python", "rust"]' \
   --data web=true --data pandoc=true --data contributing=true
 for extension in c cpp py rs js css; do
   grep -qx "$extension = md" "$tmp/full/.vale.ini" || fail "full: .vale.ini does not read the comments of .$extension files as Markdown"
@@ -106,11 +106,11 @@ mkdir "$tmp/holder"
     for branch in feat/add-note build/runtime-51 release/1.2 maintenance/1; do
       git switch -q -c "$branch" && scripts/hooks/commit-msg "$tmp/message" 2>/dev/null && git switch -q main || exit 1
     done &&
-    for branch in feature/add-note update/v0-2-0 feat/Add-Note; do
+    for branch in archive/full-site feature/add-note update/v0-2-0 feat/Add-Note; do
       git switch -q -c "$branch" && ! scripts/hooks/commit-msg "$tmp/message" 2>"$tmp/branch.log" && git switch -q main || exit 1
     done &&
     grep -q "branch 'feat/Add-Note' should be main, <type>/<kebab-case description> with a type of feat, fix, " "$tmp/branch.log" &&
-    git branch -q -D feat/add-note build/runtime-51 release/1.2 maintenance/1 feature/add-note update/v0-2-0 feat/Add-Note
+    git branch -q -D feat/add-note build/runtime-51 release/1.2 maintenance/1 archive/full-site feature/add-note update/v0-2-0 feat/Add-Note
 ) || fail "full: the commit-msg hook takes a branch of a type that convco does not list, or rejects one that it does"
 
 # The formatter of Rust, which takes packages, changes no file outside the commit, and still checks those in it.

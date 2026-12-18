@@ -6,7 +6,8 @@ set -euo pipefail
 begin
 
 render minimal --data license=none --data github=false
-[[ ! -e $tmp/minimal/src && ! -e $tmp/minimal/LICENSE.txt ]] || fail "minimal: src/ and LICENSE.txt should not exist"
+[[ ! -e $tmp/minimal/src && ! -e $tmp/minimal/LICENSE.txt && ! -e $tmp/minimal/Dioxus.toml && ! -e $tmp/minimal/.tflint.hcl ]] ||
+  fail "minimal: src/, LICENSE.txt, Dioxus.toml, and .tflint.hcl should not exist"
 [[ $(ls -A "$tmp/minimal/docs/style") == general.md ]] ||
   fail "minimal: docs/style/ should hold general.md alone"
 [[ ! -e $tmp/minimal/scripts/deploy && ! -e $tmp/minimal/scripts/version ]] || fail "minimal: scripts/deploy and scripts/version should not exist, without deploy or languages"

@@ -52,7 +52,7 @@ Start with [`copier.yml`](copier.yml), which defines the options, derived flags,
 
 <!-- Optional. What developers install by hand first. -->
 
-The jobs run the starters, so they need Rust with `rustup`, CMake with a compiler, and the network, on Linux. A job skips a check whose tool is missing, and says so. The jobs `web` and `fullstack` run `test:a11y` with `dx`, the `wasm32-unknown-unknown` target, and Chromium, which `CHROME` may name. They build into `~/.cache/template-test/`, which takes some minutes and about 3.5 GB at first; delete it to start over.
+The jobs run the starters, so they need Rust with `rustup`, CMake with a compiler, and the network, on Linux. A job skips a check whose tool is missing, and says so. The jobs `web` and `fullstack` run `test:a11y` with `dx`, the `wasm32-unknown-unknown` target, and Chromium, which `CHROME` may name. The job `opentofu` checks nginx server blocks with the nginx of the system where installed. They build into `~/.cache/template-test/`, which takes some minutes and about 3.5 GB at first; delete it to start over.
 
 <!-- The commands that lead to one visible result, with what confirms that they worked. Outline any security considerations, if applicable. -->
 
