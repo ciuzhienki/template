@@ -1,30 +1,28 @@
 #!/usr/bin/env bash
 # Renders the template, uncommitted changes included, without options, with every option, with C++ alone, whose build is the longest, and with the modules whose aggregate tasks differ, each in a job of its own, a script of scripts/jobs/, that runs beside the others. Then checks each project, below configurations that the tools must not take for its own: its files and modes, its formatters, a first commit through its hooks, which lint every file, check/template, the files that the hooks and the tools leave out, and, with every option, the releases and the toolchains found here. Each job ends with its wall-clock and CPU time, so that a slow run tells waiting, as on the network, from checking, and a job that runs more than twice as long as its last run that passed warns at once, while it goes on.
 #
-# usage: test [job...]
-#   job  a script of scripts/jobs/ to run, such as web; every job without one
+# usage: test [--restricted] [job...]
+#   --restricted  use static leak checks and build the extracted source RPM where process and system access are limited
+#   job           a script of scripts/jobs/ to run, such as web; every job without one
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=scripts/jobs/common
 . "$ROOT/scripts/jobs/common"
 
+restricted=0
+if [[ ${1:-} == --restricted ]]; then
+  restricted=1
+  shift
+fi
 all=(minimal full cpp opentofu web fullstack site pandoc packaging github)
 names=("${@:-${all[@]}}")
 for name in "${names[@]}"; do
   [[ " ${all[*]} " == *" $name "* ]] || fail "no job $name (hint: one of ${all[*]})"
 done
 
-# A run that was killed leaves its projects behind, a few hundred MB each time: remove those of each run whose process is gone, and keep those of a run that goes on beside this one.
-for old in "${TMPDIR:-/tmp}"/template-test.*/; do
-  [[ -d $old ]] || continue
-  pid=$(cat "$old/pid" 2>/dev/null || true)
-  [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null && continue
-  log I "removes ${old%/}, which a run that ended without cleaning up left"
-  rm -rf "$old"
-done
+# Only the run that created a directory may remove it.
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/template-test.XXXXXX")
-echo $$ >"$tmp/pid"
 # The temporary files of every tool of the run go with it, such as the grammars that each Vale unpacks and leaves.
 mkdir "$tmp/tmp"
 export TMPDIR=$tmp/tmp
@@ -46,6 +44,8 @@ mkdir "$src"
 git -C "$src" init -q -b main
 git -C "$src" add -A
 git -C "$src" commit -qm 'chore: snapshot'
+# Use the same snapshot for the checks and the projects. Edits during a run belong to the next one.
+LOG=$src/template/scripts/log
 
 # Configurations above every project, of a style that no project has, for the tools that search the parent directories for one. Each fails a check below unless the file of the project stops the search or, as with the task of mise, overrides it.
 printf 'enable=all\n' >"$tmp/.shellcheckrc"
@@ -62,7 +62,7 @@ printf '[pytest]\naddopts = -k no_test_matches\n' >"$tmp/pytest.ini"
 printf 'MinAlertLevel = suggestion\n[*]\nBasedOnStyles = NonExistentParent\n' >"$tmp/.vale.ini"
 
 # The wall-clock time of the last run of each job that passed, which a much slower run warns about.
-baseline=${TMPDIR:-/tmp}/template-test-times
+baseline=${XDG_CACHE_HOME:-$HOME/.cache}/template-test/times
 mkdir -p "$baseline"
 
 # Starts the job of a project through `log timed`, the mode of scripts/log that reports the times of a command, which warns while the job runs past twice its last run that passed, and at least 15 seconds past it, a margin that a short job cannot reach by chance.
@@ -71,29 +71,27 @@ launch() {
   if [[ -f $baseline/$name ]]; then
     warn=(-w "$(awk -v l="$(<"$baseline/$name")" 'BEGIN { print (l > 15 ? 2 * l : l + 15) }')" -h "check the network, or the checks that it added")
   fi
-  "$LOG" timed "${warn[@]}" "test $name" "$ROOT/scripts/jobs/$name" &
+  "$LOG" timed "${warn[@]}" "test $name" "$src/scripts/jobs/$name" &
   pids[$name]=$!
 }
 
 # Each file of template/ carries the mark of who owns it, which check/template of a project relies on.
-"$ROOT/scripts/lint/marks" || fail "template/ has a file without the mark of who owns it"
+"$src/scripts/lint/marks" || fail "template/ has a file without the mark of who owns it"
 # The actions of the workflows at the newest major versions that their repositories tag. A newer one only warns, since it may change what the action takes, and the network may be down.
-"$ROOT/template/scripts/update/actions" --check || log W "an action of the workflows is not at its newest major version, or its tags are out of reach (hint: mise run update:actions)"
-# The rules of the template, House, against the cases in their `tests`; with --coverage, a rule that no case triggers fails too. A case that names a view finds it only under the StylesPath of a configuration, which is why the run names one.
-printf 'StylesPath = %s\n' "$ROOT/template/.config/vale/styles" >"$tmp/house.ini"
-vale --no-global --config "$tmp/house.ini" test --coverage "$ROOT/template/.config/vale/styles" ||
-  fail "a rule of House fails its tests (hint: vale test template/.config/vale/styles)"
-
-# Sync Vale styles and grammars once so parallel jobs seed their isolated directories instead of downloading them seven times; what vale-styles records there lets the init of each job download nothing.
+"$src/template/scripts/update/actions" --check || log W "an action of the workflows is not at its newest major version, or its tags are out of reach (hint: mise run update:actions)"
+# House tests comments in several languages. Sync the grammars before testing the rules, even on a new machine.
 vale_cache=$tmp/vale-cache
-# The .vale.ini of the repository names the same grammars as that of a project.
-(cd "$ROOT" && VALE_STYLES_PATH=$vale_cache template/scripts/vale-styles --sync >/dev/null 2>&1) ||
+(cd "$src" && VALE_STYLES_PATH=$vale_cache template/scripts/vale-styles --sync >/dev/null 2>&1) ||
   fail "cannot sync Vale styles (hint: check the network)"
+# The views of House come from the configuration and the grammars from the same cache that seeds the jobs.
+printf 'StylesPath = %s\n' "$src/template/.config/vale/styles" >"$tmp/house.ini"
+VALE_STYLES_PATH=$vale_cache vale --no-global --config "$tmp/house.ini" test --coverage "$src/template/.config/vale/styles" ||
+  fail "a rule of House fails its tests (hint: vale test template/.config/vale/styles)"
 
 wrappers environment
 start=$EPOCHREALTIME
 # The jobs read these.
-export tmp src start vale_cache
+export tmp src start vale_cache restricted
 declare -A pids
 for name in "${names[@]}"; do
   launch "$name"
@@ -103,8 +101,9 @@ status=0
 for name in "${names[@]}"; do
   if wait "${pids[$name]}"; then
     grep -E '^[^ ]+ [IW] test: ' "$tmp/$name.log" >&2 || true
-    awk -v end="$(sed 's/,/./' "$tmp/$name.end")" -v start="${start/,/.}" 'BEGIN { printf "%.1f\n", end - start }' >"$baseline/$name.tmp"
-    mv "$baseline/$name.tmp" "$baseline/$name"
+    timing=$(mktemp "$baseline/$name.XXXXXX")
+    awk -v end="$(sed 's/,/./' "$tmp/$name.end")" -v start="${start/,/.}" 'BEGIN { printf "%.1f\n", end - start }' >"$timing"
+    mv "$timing" "$baseline/$name"
   else
     cat "$tmp/$name.log" >&2
     status=1

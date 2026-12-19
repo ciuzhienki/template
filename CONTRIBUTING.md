@@ -74,6 +74,17 @@ mise run test <job>...   # those that scripts/jobs/ names, such as web fullstack
 mise run test
 ```
 
+On Linux hosts that deny access to the thread list under `/proc` or to system RPM files, run the affected jobs with
+
+```sh
+mise run test -- --restricted cpp packaging
+```
+
+Omit the job names to run the full suite. The flag affects only these two jobs and leaves the checks in generated projects alone.
+
+- `cpp` keeps AddressSanitizer and UndefinedBehaviorSanitizer. It disables LeakSanitizer during test discovery and execution. It runs `clang-tidy` on the starter and checks that the analyzer catches leaks from both `new` and `malloc`. Static analysis can miss leaks that occur at runtime.
+- `packaging` uses a temporary RPM database and extracts its own source RPM with `rpm2cpio` and `cpio`. It builds the extracted spec with `rpmbuild -bb`, unpacks the binary RPM, and runs the program. This leaves the extraction step of `rpmbuild --rebuild` and the `linkdupes` pass untested.
+
 The jobs do not run every task, so run the one that you changed in a rendered project, with the answers that the script of the job passes as `--data`:
 
 ```sh
@@ -108,5 +119,7 @@ The jobs test only what exists today, so whoever adds something keeps these rule
 `TEMPLATE MANAGED` is not required for Copier, but it is usually still written as a reminder.
 
 The tree holds no manifest, which would name versions that age. The toolchains of the system write them, so copying needs those toolchains, and the same answers give another manifest on another day.
+
+The C++ starter uses headers. With GCC it turns off module scanning by default because `clang-tidy` rejects the flags that GCC uses for the scan. A project that adopts modules can turn it on with `cmake --preset dev -DCMAKE_CXX_SCAN_FOR_MODULES=ON`.
 
 Tasks run in Bash, which most systems have, so a task stays a few lines and leaves logic to a script. On Windows that Bash is the one of WSL or Git Bash.

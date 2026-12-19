@@ -13,18 +13,45 @@ cd "$tmp/cpp"
 # The environment of the project, whose module compiles through `sccache`.
 eval "$(mise env --shell bash)"
 wrappers cpp
+if [[ ${restricted:-0} == 1 ]]; then
+  for tool in cmake ninja clang-tidy; do
+    command -v "$tool" >/dev/null || fail "cpp: --restricted needs $tool"
+  done
+  # Catch2 also runs the binary during test discovery at build time.
+  export LSAN_OPTIONS=${LSAN_OPTIONS:+$LSAN_OPTIONS:}detect_leaks=0
+  log W "cpp: --restricted replaces LeakSanitizer with static leak checks by clang-tidy"
+fi
 if command -v cmake >/dev/null && command -v ninja >/dev/null; then
   # The dev preset turns on the sanitizers; without their runtimes it stops with a hint.
   if cmake --preset dev >"$tmp/cmake.log" 2>&1; then
     grep -q 'fsanitize=address,undefined' build/compile_commands.json || fail "cpp: the dev preset builds without the sanitizers"
     log I "cpp configures with the sanitizers"
   else
-    grep -q 'the sanitizers do not link' "$tmp/cmake.log" || fail "cpp: the CMake starter does not configure"
-    cmake --preset dev -DSANITIZE=OFF >/dev/null || fail "cpp: the CMake starter does not configure without the sanitizers"
+    if [[ ${restricted:-0} == 1 ]] || ! grep -q 'the sanitizers do not link' "$tmp/cmake.log"; then
+      cat "$tmp/cmake.log"
+      fail "cpp: the CMake starter does not configure"
+    fi
+    cmake --preset dev -DSANITIZE=OFF || fail "cpp: the CMake starter does not configure without the sanitizers"
     log W "cpp configures without the sanitizers, whose runtimes this machine lacks"
   fi
-  { cmake --build --preset dev && ctest --preset dev; } >/dev/null ||
-    fail "cpp: the CMake starter does not build or pass its tests"
+  cmake --build --preset dev || fail "cpp: the CMake starter does not build"
+  ctest --preset dev || fail "cpp: the CMake starter fails its tests"
+  if [[ ${restricted:-0} == 1 ]]; then
+    mise run --quiet check:cpp || fail "cpp: static checks failed"
+    # A clean report counts only if the project's configuration catches both leaks.
+    cat >build/leaks.cpp <<'CPP'
+#include <cstdlib>
+void leaked_new() { int *p = new int(42); (void)p; }
+void leaked_malloc() { void *p = std::malloc(42); (void)p; }
+CPP
+    if clang-tidy build/leaks.cpp -- >"$tmp/leaks.log" 2>&1 ||
+      ! grep -Fq '[clang-analyzer-cplusplus.NewDeleteLeaks' "$tmp/leaks.log" ||
+      ! grep -Fq '[clang-analyzer-unix.Malloc' "$tmp/leaks.log"; then
+      cat "$tmp/leaks.log"
+      fail "cpp: clang-tidy missed a leak from new or malloc"
+    fi
+    log I "cpp passes static leak checks and detects leaks from new and malloc"
+  fi
   # A file that clang-format skips passes --Werror as well, so one that is not formatted must fail.
   printf 'int f(){return 0;}\n' >src/unformatted.cpp
   ! clang-format --dry-run --Werror src/unformatted.cpp 2>/dev/null || fail "cpp: clang-format skips the files of the project"

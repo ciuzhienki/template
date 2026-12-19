@@ -44,6 +44,11 @@ project($1 VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD \${CMAKE_CXX_STANDARD_LATEST})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# The starter uses no modules. GCC's module scan adds flags that clang-tidy cannot read.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  option(CMAKE_CXX_SCAN_FOR_MODULES "Scan sources for C++ module dependencies" OFF)
+endif()
+
 # Before every target, so that the fetched Catch2 gets the sanitizers too.
 option(SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 if(SANITIZE)

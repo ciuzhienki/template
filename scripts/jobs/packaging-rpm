@@ -1,0 +1,57 @@
+# Source RPM checks for the local fixture of scripts/jobs/packaging.
+# shellcheck shell=bash disable=SC2154
+up=$tmp/packaging-upstream
+mkdir -p "$up/src"
+printf '[package]\nname = "demo-app"\nversion = "0.2.0"\nedition = "2024"\nlicense = "MIT OR Apache-2.0"\n' >"$up/Cargo.toml"
+printf 'fn main() {}\n' >"$up/src/main.rs"
+printf 'MIT\n' >"$up/LICENSE"
+printf '# Demo\n' >"$up/README.md"
+printf '<component>\n  <summary>Plays 100%% demos</summary>\n  <description><p>Demo App plays every demo there is, and a long sentence that wraps at the end of a line of RPM.</p><p>Twice.</p></description>\n</component>\n' >"$up/demo.metainfo.xml"
+(cd "$up" && cargo generate-lockfile --offline -q && git init -q -b main && git add -A && git commit -qm init && git tag v0.2.0 && git tag v0.3.0) ||
+  fail "packaging: cannot make the upstream project"
+srpm() { (cd "$dir" && rm -rf "$tmp/packaging-srpm" && scripts/package/srpm -o "$tmp/packaging-srpm" >/dev/null 2>"$tmp/packaging-srpm.log"); }
+top=$tmp/packaging-rpmbuild
+rpm_db=()
+if [[ ${restricted:-0} == 1 ]]; then
+  for tool in rpm2cpio cpio; do
+    command -v "$tool" >/dev/null || fail "packaging: --restricted needs $tool"
+  done
+  mkdir "$tmp/rpmdb"
+  rpm_db=(--define "_dbpath $tmp/rpmdb")
+  log W "packaging: --restricted uses a private RPM database, rpm2cpio and rpmbuild -bb without linkdupes in place of --rebuild"
+fi
+query() { rpm "${rpm_db[@]}" -qp --qf "$1" "$tmp"/packaging-srpm/*.src.rpm; }
+metadata='%{version} %{release} %{license}'
+rebuild() {
+  local flags=(--nodeps --define "_topdir $top" --define "_tmppath $TMPDIR")
+  if [[ ${restricted:-0} != 1 ]]; then
+    rpmbuild --rebuild "${flags[@]}" "$tmp"/packaging-srpm/*.src.rpm
+    return
+  fi
+
+  # Only unpack the fixture built above. Its files are distinct, so it needs no
+  # linkdupes pass, which can require access to system labels.
+  mkdir -p "$top/SOURCES" "$top/verify" &&
+    (cd "$top/SOURCES" && rpm2cpio "$tmp"/packaging-srpm/*.src.rpm | cpio -id --no-absolute-filenames) &&
+    rpmbuild -bb "${flags[@]}" "${rpm_db[@]}" --undefine __brp_linkdupes "$top/SOURCES/demo-app.spec" &&
+    (cd "$top/verify" &&
+      rpm2cpio "$top"/RPMS/*/demo-app-0.2.0-2.*.rpm | cpio -id --no-absolute-filenames &&
+      ./usr/bin/demo-app) &&
+    log I "packaging builds the extracted source RPM and runs the packaged binary"
+}
+(
+  cd "$dir" &&
+    sed -i -e "s|^UPSTREAM_URL=.*|UPSTREAM_URL=file://$up|" -e 's/^UPSTREAM_REF=.*/UPSTREAM_REF=main/' -e 's/^PACKAGE_RELEASE=.*/PACKAGE_RELEASE=1/' upstream.env &&
+    srpm && [[ $(query "$metadata") =~ ^0\.2\.0\ 0\.1\.[0-9]{8}git[0-9a-f]+(\.[^ ]+)?\ MIT\ OR\ Apache-2\.0$ ]] &&
+    sed -i -e 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.2.0/' -e 's/^PACKAGE_RELEASE=.*/PACKAGE_RELEASE=2/' upstream.env &&
+    srpm && [[ $(query "$metadata") =~ ^0\.2\.0\ 2(\.[^ ]+)?\ MIT\ OR\ Apache-2\.0$ ]] &&
+    [[ $(query '%{summary}|%{description}') == $'Plays 100% demos|Demo App plays every demo there is, and a long sentence that wraps at the end\nof a line of RPM.\n\nTwice.' ]] &&
+    rebuild &&
+    [[ -n $(find "$top/RPMS" -name 'demo-app-0.2.0-2*.rpm') ]] &&
+    sed -i 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.3.0/' upstream.env &&
+    ! srpm && grep -q 'v0.3.0 of Demo App has version 0.2.0' "$tmp/packaging-srpm.log" &&
+    sed -i 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.2.0/' upstream.env &&
+    sed -i 's/^Version: .*/Version:        0.1.0/' packaging/rpm/demo-app.spec &&
+    ! srpm && grep -q 'hint: Version: %{upstream_version}' "$tmp/packaging-srpm.log" &&
+    git checkout -q -- upstream.env packaging/rpm/demo-app.spec
+) || fail "packaging: the source RPM does not take the version, license, and release from upstream, or does not build, or takes a mismatch $(cat "$tmp/packaging-srpm.log")"
