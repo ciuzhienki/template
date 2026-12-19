@@ -1,4 +1,7 @@
 # Install the tools of the generated projects before scripts/test starts the parallel jobs.
+[env]
+_.path = [".config/pandoc-bin"]
+
 [tools]
 arbitre = "latest"
 jq = "latest"
@@ -24,9 +27,8 @@ node = "lts"
 "npm:axe-core" = "latest"
 "npm:stylelint" = "latest"
 bibtex-tidy = "latest"
-# Update these together. The filter must use the same JSON format as `Pandoc`.
-pandoc = "3.14"
-"github:lierdakil/pandoc-crossref" = "0.3.26b"
+# Install the matching `Pandoc` even when the filter came from the cache.
+"github:lierdakil/pandoc-crossref" = { version = "latest", postinstall = { run = 'bash "$MISE_CONFIG_ROOT/.config/pandoc-bin/pandoc" --version', when = "always" } }
 
 # OpenTofu and nginx
 opentofu = "latest"

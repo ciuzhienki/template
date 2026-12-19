@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Use the version of Pandoc that the installed filter was built with. Other versions can use a different JSON format.
+set -euo pipefail
+
+info=$(pandoc-crossref --version)
+if [[ ! $info =~ 'built with Pandoc v'([0-9]+(\.[0-9]+)+), ]]; then
+  echo "pandoc: cannot read the Pandoc version from pandoc-crossref --version" >&2
+  exit 1
+fi
+
+tool=pandoc@${BASH_REMATCH[1]}
+if ! bin=$(MISE_OFFLINE=1 mise which --tool="$tool" pandoc 2>/dev/null); then
+  mise install "$tool" >&2
+  bin=$(mise which --tool="$tool" pandoc)
+fi
+exec "$bin" "$@"

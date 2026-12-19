@@ -7,7 +7,7 @@ begin
 
 render pandoc --data pandoc=true
 setup pandoc
-check pandoc .config/mise/conf.d/{biome,pandoc}.toml .config/{biome.base.jsonc,pandoc.base.yaml} biome.jsonc docs/style/writing.md pandoc.yaml scripts/update/pandoc
+check pandoc .config/mise/conf.d/{biome,pandoc}.toml .config/{biome.base.jsonc,pandoc.base.yaml,pandoc-bin/pandoc} biome.jsonc docs/style/writing.md pandoc.yaml scripts/update/pandoc
 [[ ! -e $tmp/pandoc/scripts/version ]] ||
   fail "pandoc: scripts/version should not exist"
 # build and coverage have no task of their own here, yet run, and check:version has no manifest to check.
@@ -23,6 +23,30 @@ check pandoc .config/mise/conf.d/{biome,pandoc}.toml .config/{biome.base.jsonc,p
     ! scripts/check/template 2>/dev/null &&
     git checkout -q -- pandoc.yaml
 ) || fail "pandoc: check/template does not allow additions to pandoc.yaml, or allows a change to its region"
+# A filter upgrade selects the new Pandoc, including all parts of the version.
+mkdir "$tmp/pandoc-tools"
+cat >"$tmp/pandoc-tools/pandoc-crossref" <<'SH'
+#!/usr/bin/env bash
+echo "$FILTER_INFO"
+SH
+cat >"$tmp/pandoc-tools/mise" <<'SH'
+#!/usr/bin/env bash
+[[ $* == "which --tool=pandoc@$EXPECTED pandoc" ]] || exit 1
+command -v echo-bin
+SH
+cat >"$tmp/pandoc-tools/echo-bin" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@"
+SH
+chmod +x "$tmp/pandoc-tools/"*
+(
+  export PATH="$tmp/pandoc-tools:$PATH"
+  for version in 4.2 5.1.0.3; do
+    export EXPECTED=$version FILTER_INFO="filter v1 built with Pandoc v$version, pandoc-types v1.2"
+    [[ $("$tmp/pandoc/.config/pandoc-bin/pandoc" --defaults "a b") == $'--defaults\na b' ]] || exit 1
+  done
+  ! FILTER_INFO="unknown version" "$tmp/pandoc/.config/pandoc-bin/pandoc" --version 2>/dev/null
+) || fail "pandoc: the filter does not select its own build of Pandoc or accepts an unknown version"
 # pandoc.yaml converts from another directory, with its filters in order and without a warning: an include, a numbered figure, and a citation.
 if command -v pandoc-crossref >/dev/null; then
   (
@@ -41,7 +65,7 @@ As @fig:a shows, and @knuth-1984 says.
 inc.md
 ```
 EOF
-      pandoc --defaults ../../pandoc.yaml --bibliography refs.bib --to html doc.md >"$tmp/doc.html" &&
+      mise exec -- pandoc --defaults ../../pandoc.yaml --bibliography refs.bib --to html doc.md >"$tmp/doc.html" &&
       grep -q 'Included text' "$tmp/doc.html" &&
       grep -q 'Figure 1: A figure' "$tmp/doc.html" &&
       grep -q 'href="#ref-knuth-1984"' "$tmp/doc.html"
