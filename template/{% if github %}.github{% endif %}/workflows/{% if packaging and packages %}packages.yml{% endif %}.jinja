@@ -94,6 +94,7 @@ jobs:
         run: echo "arch=$(flatpak --default-arch)" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
+          if-no-files-found: error
           name: flatpak-{% raw %}${{ steps.target.outputs.arch }}{% endraw +%}
           path: dist/*.flatpak
 {% endif %}
@@ -160,6 +161,7 @@ jobs:
         run: echo "name=$(rpm --eval '%{dist}' | tr -d .)-$(rpm --eval '%{_arch}')" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
+          if-no-files-found: error
           name: rpm-{% raw %}${{ steps.target.outputs.name }}{% endraw +%}
           path: dist/*/*.rpm
 {% endif %}
@@ -196,7 +198,7 @@ jobs:
           rustup toolchain install stable --profile minimal || [ -x "$(echo "$HOME"/.rustup/toolchains/stable-*/bin/cargo)" ]
           echo "$HOME"/.rustup/toolchains/stable-*/bin >>"$GITHUB_PATH"
       - uses: actions/checkout@v7
-      - name: Clone {{ upstream_title }}
+      - name: {{ ("Clone " ~ upstream_title) | tojson }}
         run: |
           . ./upstream.env
           git clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_URL" upstream
@@ -233,6 +235,7 @@ jobs:
         run: echo "name=$(. /etc/os-release && echo "$VERSION_CODENAME")-$(dpkg --print-architecture)" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
+          if-no-files-found: error
           name: deb-{% raw %}${{ steps.target.outputs.name }}{% endraw +%}
           path: dist/*.deb
 
@@ -258,6 +261,7 @@ jobs:
           APT_SIGNING_KEY: {% raw %}${{ secrets.APT_SIGNING_KEY }}{% endraw +%}
       - uses: actions/upload-artifact@v7
         with:
+          if-no-files-found: error
           name: apt-repository
           path: site
 
@@ -305,7 +309,7 @@ jobs:
       # The runner's Git turns LF into CRLF, which Bash cannot run in scripts/.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
-      - name: Clone {{ upstream_title }}
+      - name: {{ ("Clone " ~ upstream_title) | tojson }}
         run: |
           . ./upstream.env
           git clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_URL" upstream
@@ -342,6 +346,7 @@ jobs:
         run: echo "arch=$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
+          if-no-files-found: error
           name: windows-{% raw %}${{ steps.target.outputs.arch }}{% endraw +%}
           path: |
             dist/*.msi
@@ -367,5 +372,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: steps.release.outputs.release == 'true'
         with:
+          if-no-files-found: error
           name: packages-passed-{% raw %}${{ steps.tree.outputs.tree }}{% endraw +%}
           path: {% raw %}${{ steps.tree.outputs.file }}{% endraw +%}

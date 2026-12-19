@@ -50,8 +50,10 @@ printf '  missing-timeout: "off"\n' >>"$dir/.config/jactionlint.yaml"
 # ci-tree gives the job check the newest run of this repository that passed on the tree of HEAD, through the artifact ci-passed-<tree> that check uploads, so that CI checks each tree once; not that of a fork, nor an expired artifact, and without an answer of GitHub none, which checks the tree again; with -s, only a run that passed whole. The stand-in for gh answers with GH_ARTIFACTS through the filter that it gets, as gh does, a run of GH_FAILED as failed and any other as passed, and fails with GH_OFF.
 # shellcheck disable=SC2016 # GitHub Actions expands ${{ }}, not the shell.
 { grep -qF 'name: ci-passed-${{ steps.tree.outputs.tree }}' "$dir/.github/workflows/ci.yml" &&
-  [[ $(grep -c "if: steps.tree.outputs.passed == ''" "$dir/.github/workflows/ci.yml") == 6 ]]; } ||
-  fail "github: the job check does not upload the mark of the tree that passed, or does not skip each step after ci-tree"
+  [[ $(grep -c "if: steps.tree.outputs.passed == ''" "$dir/.github/workflows/ci.yml") == 5 ]] &&
+  grep -qF 'run: mise run verify:history' "$dir/.github/workflows/ci.yml" &&
+  grep -qF 'run: scripts/ci-tree -r ' "$dir/.github/workflows/ci.yml"; } ||
+  fail "github: the job check does not upload the mark of the tree that passed, or skips the checks of the history"
 mkdir "$tmp/github-gh"
 cat >"$tmp/github-gh/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -69,23 +71,37 @@ artifact() { printf '{"total_count":1,"artifacts":[{"expired":%s,"workflow_run":
     export PATH=$tmp/github-gh:$PATH GITHUB_REPOSITORY=example/demo RUNNER_TEMP=$tmp/github-runner &&
     mkdir "$RUNNER_TEMP" &&
     TREE=$(git rev-parse 'HEAD^{tree}') && export TREE &&
+    [[ $(GH_OFF=1 scripts/ci-tree -m | sed -n 1p) == "tree=$(git rev-parse HEAD)" ]] &&
     head=$'tree='$TREE$'\nfile='$RUNNER_TEMP/ci-passed$'\npassed=' &&
-    [[ $(GH_ARTIFACTS=$(artifact false 7 1) scripts/ci-tree 2>/dev/null) == "${head}7" && $(<"$RUNNER_TEMP/ci-passed") == "$TREE" ]] &&
+    [[ $(GH_ARTIFACTS=$(artifact false 7 1) scripts/ci-tree -r 2>/dev/null) == "${head}7" && $(<"$RUNNER_TEMP/ci-passed") == "$TREE" ]] &&
     [[ $(MARK=packages-passed GH_ARTIFACTS=$(artifact false 8 1) scripts/ci-tree packages-passed 2>/dev/null) == "tree=$TREE"$'\nfile='$RUNNER_TEMP/packages-passed$'\npassed=8' ]] &&
     [[ $(GH_OFF=1 scripts/ci-tree -m packages-passed) == "tree=$TREE"$'\nfile='$RUNNER_TEMP/packages-passed ]] &&
     two='{"total_count":2,"artifacts":[{"expired":false,"workflow_run":{"id":7,"repository_id":1,"head_repository_id":1}},{"expired":false,"workflow_run":{"id":9,"repository_id":1,"head_repository_id":1}}]}' &&
-    [[ $(GH_ARTIFACTS=$two GH_FAILED=9 scripts/ci-tree 2>/dev/null) == "${head}9" ]] &&
-    [[ $(GH_ARTIFACTS=$two GH_FAILED=9 scripts/ci-tree -s 2>/dev/null) == "${head}7" ]] &&
-    [[ $(GH_ARTIFACTS=$two GH_FAILED='7 9' scripts/ci-tree -s 2>/dev/null) == "$head" ]] &&
-    [[ $(GH_ARTIFACTS=$(artifact false 7 2) scripts/ci-tree 2>/dev/null) == "$head" ]] &&
-    [[ $(GH_ARTIFACTS=$(artifact true 7 1) scripts/ci-tree 2>/dev/null) == "$head" ]] &&
-    [[ $(GH_ARTIFACTS='{"total_count":0,"artifacts":[]}' scripts/ci-tree 2>/dev/null) == "$head" ]] &&
-    [[ $(GH_OFF=1 scripts/ci-tree 2>/dev/null) == "$head" ]]
+    [[ $(GH_ARTIFACTS=$two GH_FAILED=9 scripts/ci-tree -r 2>/dev/null) == "${head}9" ]] &&
+    [[ $(GH_ARTIFACTS=$two GH_FAILED=9 scripts/ci-tree -s -r 2>/dev/null) == "${head}7" ]] &&
+    [[ $(GH_ARTIFACTS=$two GH_FAILED='7 9' scripts/ci-tree -s -r 2>/dev/null) == "$head" ]] &&
+    [[ $(GH_ARTIFACTS=$(artifact false 7 2) scripts/ci-tree -r 2>/dev/null) == "$head" ]] &&
+    [[ $(GH_ARTIFACTS=$(artifact true 7 1) scripts/ci-tree -r 2>/dev/null) == "$head" ]] &&
+    [[ $(GH_ARTIFACTS='{"total_count":0,"artifacts":[]}' scripts/ci-tree -r 2>/dev/null) == "$head" ]] &&
+    [[ $(GH_OFF=1 scripts/ci-tree -r 2>/dev/null) == "$head" ]]
 ) || fail "github: ci-tree does not find the run that passed on the tree, or takes that of a fork, an expired artifact, or no answer for one, asks GitHub for the mark that it only writes, or takes a run that failed with -s"
 log I "github finds the run that passed on the same tree"
 git clone -q --depth 1 "file://$dir" "$tmp/github-shallow"
 (cd "$tmp/github-shallow" && ! mise run --quiet check:history 2>/dev/null) || fail "github: check:history passes a shallow clone"
 (cd "$dir" && mise run --quiet check:history) || fail "github: check:history fails the whole history"
+# Both commits have the same files, but their messages call for different releases.
+(
+  cd "$dir" &&
+    git tag v0.1.0 &&
+    scripts/version/rust 0.1.1 &&
+    git commit -qam 'fix: mend the library' &&
+    mise run --quiet verify:history &&
+    before=$(git rev-parse 'HEAD^{tree}') &&
+    git commit -q --amend -m 'feat!: replace the library' &&
+    [[ $(git rev-parse 'HEAD^{tree}') == "$before" ]] &&
+    ! mise run --quiet verify:history 2>"$tmp/amended.log" &&
+    grep -q 'rust is at 0.1.1' "$tmp/amended.log"
+) || fail "github: an amended commit bypasses the version check on the same files"
 render github-none --data github=false
 [[ ! -e $tmp/github-none/.github && ! -e $tmp/github-none/.config/jactionlint.yaml && ! -e $tmp/github-none/.config/mise/conf.d/github.toml ]] ||
   fail "github: github=false should omit .github/, .config/jactionlint.yaml, and github.toml"

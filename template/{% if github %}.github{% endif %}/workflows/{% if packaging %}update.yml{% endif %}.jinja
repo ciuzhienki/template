@@ -33,7 +33,5 @@ jobs:
 {% endif %}
       - run: scripts/update/upstream && scripts/update/propose upstream
 {% if "flatpak" in packages %}
-      # A new runtime, even when the step before failed, which leaves main clean.
       - run: scripts/update/runtime && scripts/update/propose runtime
-        if: {% raw %}${{ !cancelled() }}{% endraw +%}
 {% endif %}

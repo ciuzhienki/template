@@ -67,10 +67,25 @@ commit=$(git ls-remote "$UPSTREAM_URL" "refs/tags/$tag" "refs/tags/$tag^{}" |
   sort -k 2 | tail -n 1 | cut -f 1)
 [[ -n $commit ]] || fail "$UPSTREAM_URL has no tag $tag"
 
+# Restore the files as we found them if a manifest or the download of the crates fails.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp -p upstream.env "$work/"
+if ((${#manifests[@]})); then
+  manifest=${manifests[0]}
+  cp -p "$manifest" "$work/manifest"
+fi
+finish() {
+  if (($? != 0)); then
+    cp -p "$work/upstream.env" upstream.env
+    if [[ -f $work/manifest ]]; then cp -p "$work/manifest" "$manifest"; fi
+  fi
+  rm -rf "$work"
+}
+trap finish EXIT
 sed -i -e "s/^UPSTREAM_REF=.*/UPSTREAM_REF=$tag/" -e 's/^PACKAGE_RELEASE=.*/PACKAGE_RELEASE=1/' upstream.env
 if ((${#manifests[@]} == 1)); then
   # The lines after the address of the upstream project that say what to take of it: a branch, or a tag and its commit.
-  manifest=${manifests[0]}
   awk -v url="$UPSTREAM_URL" -v tag="$tag" -v commit="$commit" '
     after && /^ +(branch|tag|commit):/ { next }
     { after = 0; print }
@@ -78,8 +93,8 @@ if ((${#manifests[@]} == 1)); then
       indent = $0; sub(/[^ ].*/, "", indent)
       print indent "tag: " tag; print indent "commit: " commit
       after = 1
-    }' "$manifest" >"$manifest.new"
-  mv "$manifest.new" "$manifest"
+    }' "$manifest" >"$work/new"
+  mv "$work/new" "$manifest"
   grep -q "^ *commit: $commit$" "$manifest" || fail "found no source of $UPSTREAM_URL in $manifest"
   scripts/update/crates
 fi

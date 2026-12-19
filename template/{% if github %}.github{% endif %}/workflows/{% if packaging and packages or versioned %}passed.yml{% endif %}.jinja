@@ -1,0 +1,65 @@
+# TEMPLATE MANAGED
+# For the run of CI for a tag: the run of the same workflow that passed on the same commit for a push to main, which `mise run release` waits for before it tags, so that the run for the tag publishes what that run built and checked rather than check and build it all again. Its output run is the ID of that run, or of the run whose packages that run took rather than build them, or empty without one, or where those have expired, as for a tag pushed by hand before CI passed, when the run for the tag checks and builds everything itself. The job that calls it grants actions: read, which it needs to list the runs, as the job that downloads the artifacts of that run does.
+name: Passed
+
+on:
+  workflow_call:
+    outputs:
+      run:
+        description: The ID of the run that passed on the commit, or empty
+        value: {% raw %}${{ jobs.passed.outputs.run }}{% endraw +%}
+
+jobs:
+  passed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: {% if packaging and packages %}{% raw %}${{ steps.built.outputs.run }}{% endraw %}{% else %}{% raw %}${{ steps.run.outputs.run }}{% endraw %}{% endif +%}
+    steps:
+      - id: run
+        # GITHUB_WORKFLOW_REF names the caller, such as owner/repo/.github/workflows/ci.yml@refs/tags/v0.1.0.
+        run: |
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --workflow "$(basename "${GITHUB_WORKFLOW_REF%@*}")" --json databaseId,event,headBranch,conclusion --jq '
+            [.[] | select(.event == "push" and .headBranch == "main")][0] | select(.conclusion == "success") | .databaseId') ||
+            echo "::warning::cannot ask GitHub for the runs on $GITHUB_SHA, so this run checks and builds it all"
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+          [ -z "$run" ] || echo "::notice::CI passed on $GITHUB_SHA in run $run, checking its artifacts"
+        env:
+          GH_TOKEN: {% raw %}${{ github.token }}{% endraw +%}
+{% if packaging and packages %}
+      # Only a successful build of a release gets packages-passed-<tree>. A test key never earns that mark.
+      # Check the actual build even when main points to another run. A missing or expired artifact forces a rebuild.
+      - id: built
+        if: steps.run.outputs.run != ''
+        shell: bash
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions/runs"
+          from=$(gh api "$api/$RUN/artifacts?per_page=100" --jq '[.artifacts[] | select(.expired == false) | .name | select(startswith("packages-from-")) | ltrimstr("packages-from-")][0] // ""') || from=-
+          run=${from:-$RUN}
+          [[ $run =~ ^[0-9]+$ && $(gh api "$api/$run" --jq .conclusion) == success ]] && gh api "$api/$run/artifacts?per_page=100" | jq -se "$COMPLETE" >/dev/null || run=
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+        env:
+          RUN: {% raw %}${{ steps.run.outputs.run }}{% endraw +%}
+          GH_TOKEN: {% raw %}${{ github.token }}{% endraw +%}
+          COMPLETE: >-
+            if length != 1 then false else .[0] |
+            [.artifacts[] | select(.expired == false) | .name] | unique |
+            any(test("^packages-passed-[0-9a-f]{40}$"))
+{% if "flatpak" in packages %}
+            and (index("flatpak-x86_64") != null and index("flatpak-aarch64") != null)
+{% endif %}
+{% if "rpm" in packages %}
+            and any(test("^rpm-fc[0-9]+-x86_64$")) and any(test("^rpm-fc[0-9]+-aarch64$"))
+{% endif %}
+{% if "deb" in packages %}
+            and (index("apt-repository") != null)
+            and ([.[] | select(test("^deb-[a-z0-9]+-amd64$")) | rtrimstr("-amd64")] as $suites |
+              ($suites | length) == 3 and $suites == [.[] | select(test("^deb-[a-z0-9]+-arm64$")) | rtrimstr("-arm64")])
+{% endif %}
+{% if "windows" in packages %}
+            and (index("windows-x64") != null and index("windows-arm64") != null)
+{% endif %}
+            end
+{% endif %}

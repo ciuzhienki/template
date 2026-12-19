@@ -47,12 +47,18 @@ else
 fi
 full=$version-$PACKAGE_RELEASE~$ID.$VERSION_ID~$VERSION_CODENAME
 
-rm -rf "$source/debian"
-mkdir "$source/debian"
-cp packaging/deb/rules "$source/debian/"
 # The description wraps at 79 columns, each line indented, and an empty one as a dot, as the format wants.
 summary=$(scripts/describe "$source" "$name" summary)
 description=$(scripts/describe "$source" "$name" description | fold -s -w 78 | sed -e 's/ *$//' -e 's/^$/./' -e 's/^/ /')
+
+# dpkg writes to both the source and its parent. Keep those writes, including debian/, in this build alone.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/source"
+tar -C "$source" --exclude=./debian --exclude=./target --exclude=./.git -cf - . | tar -C "$work/source" -xf -
+source=$work/source
+mkdir "$source/debian"
+cp packaging/deb/rules "$source/debian/"
 SUMMARY=$summary DESCRIPTION=$description awk '
   /^Description:/ { print "Description: " ENVIRON["SUMMARY"]; print ENVIRON["DESCRIPTION"]; skip = 1; next }
   skip && /^[ \t]/ { next }
@@ -90,6 +96,5 @@ export DEB_BUILD_OPTIONS="${DEB_BUILD_OPTIONS:+$DEB_BUILD_OPTIONS }noautodbgsym"
 (cd "$source" && dpkg-buildpackage -b -us -uc)
 mkdir -p dist
 arch=$(dpkg --print-architecture)
-mv "$(dirname "$source")/${name}_${full}_$arch.deb" dist/
-rm -f "$(dirname "$source")/${name}_${full}_$arch".{buildinfo,changes}
+mv "$work/${name}_${full}_$arch.deb" dist/
 log I "built dist/${name}_${full}_$arch.deb"

@@ -121,6 +121,10 @@ run = "scripts/ls-files | xargs -0 -r scripts/lint/vale"
 [tasks.check]
 depends = ["check:*"]
 
+# A merge or an amended message can change the history without changing a file.
+[tasks."verify:history"]
+depends = ["check:history", "check:secrets", "check:version"]
+
 [tasks."check:history"]
 description = "Fail in a shallow clone, whose history check:version and check:secrets read only in part"
 run = "[[ $(git rev-parse --is-shallow-repository) == false ]] || { scripts/log E check:history 'the clone is shallow (hint: fetch the whole history, such as with fetch-depth: 0 of actions/checkout)'; exit 1; }"

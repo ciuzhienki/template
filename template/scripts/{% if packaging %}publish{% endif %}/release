@@ -27,13 +27,62 @@ version=${BASH_REMATCH[1]}
   fail "$tag is not $UPSTREAM_REF-${PACKAGE_RELEASE:-} (hint: mise run update:upstream)"
 command -v goreleaser >/dev/null || fail "goreleaser not found (hint: MISE_ENV=runner mise install)"
 
-# The artifacts of CI keep the folders below dist/ that the jobs wrote them in.
-find dist -mindepth 2 -type f -exec mv -t dist {} +
-find dist -mindepth 1 -type d -empty -delete
-for file in dist/*; do
-  [[ ! -f $file || ${file#dist/} == *[-_]"$version-$PACKAGE_RELEASE"[-.~]* ]] ||
-    fail "$file is not of $tag (hint: build the packages of $tag, as CI does for the tag)"
+# Validate the entire set before moving any file. Two artifacts must never overwrite one another.
+[[ -d dist ]] || fail "no dist/ to publish"
+shopt -s nullglob globstar dotglob
+files=()
+declare -A seen=() suites=() targets=()
+label=$version-$PACKAGE_RELEASE
+for file in dist/**; do
+  [[ ! -L $file ]] || fail "$file is a link"
+  [[ ! -d $file ]] || continue
+  [[ -f $file && -s $file ]] || fail "$file is not a nonempty package"
+  name=${file##*/}
+  [[ -z ${seen[$name]:-} ]] || fail "duplicate file $name"
+  seen[$name]=1
+  files+=("$file")
+  case $name in
+  *-"$label".fc*.rpm)
+    arch=${name%.rpm}
+    key=rpm-${arch##*.}
+    ;;
+  *_"$label"~*.*~*_*.deb)
+    suite=${name##*~}
+    suite=${suite%_*}
+    suites[$suite]=1
+    arch=${name%.deb}
+    key=deb-$suite-${arch##*_}
+    ;;
+  *-"$label"-*.flatpak | *-"$label"-*.msi | *-"$label"-*.exe)
+    arch=${name##*-}
+    key=${name##*.}-${arch%.*}
+    ;;
+  *) fail "$file is not a package of $tag" ;;
+  esac
+  [[ -z ${targets[$key]:-} ]] || fail "two packages for $key"
+  targets[$key]=1
 done
+((${#files[@]})) || fail "no packages to publish"
+
+# Match the targets of packages.yml. Debian stable and two Ubuntu releases each need both architectures.
+required=()
+[[ ! -d packaging/rpm ]] || required+=(rpm-{x86_64,aarch64})
+[[ ! -d packaging/flatpak ]] || required+=(flatpak-{x86_64,aarch64})
+[[ ! -d packaging/windows ]] || required+=({msi,exe}-{x64,arm64})
+if [[ -d packaging/deb ]]; then
+  ((${#suites[@]} == 3)) || fail "expected three Debian and Ubuntu suites"
+  for suite in "${!suites[@]}"; do
+    required+=("deb-$suite-"{amd64,arm64})
+  done
+fi
+for key in "${required[@]}"; do
+  [[ -n ${targets[$key]:-} ]] || fail "missing package for $key"
+done
+((${#files[@]} == ${#required[@]})) || fail "unexpected packages for $tag"
+for file in "${files[@]}"; do
+  [[ $file != dist/*/* ]] || mv "$file" dist/
+done
+find dist -mindepth 1 -type d -empty -delete
 notes=$(mktemp)
 trap 'rm -f "$notes"' EXIT
 echo "The packages of [$UPSTREAM_NAME]($UPSTREAM_URL) v$version." >"$notes"

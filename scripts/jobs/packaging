@@ -11,7 +11,7 @@ dir=$tmp/packaging
   fail "packaging: src/, scripts/version, and CONTRIBUTING.md should not exist by default"
 ! grep -qE '^(languages|description):' "$dir/.copier-answers.yml" ||
   fail "packaging: Copier asks for languages or description of a packaging project"
-grep -qx 'UPSTREAM_URL=https://git.example.com:8443/demo-app.git' "$dir/upstream.env" ||
+grep -qxF "UPSTREAM_URL='https://git.example.com:8443/demo-app.git'" "$dir/upstream.env" ||
   fail "packaging: upstream.env does not keep the upstream URL"
 grep -qx 'id: com.example.git.demo_app' "$dir/packaging/flatpak/com.example.git.demo_app.yml" ||
   fail "packaging: the Flatpak manifest does not carry the app ID"
@@ -41,6 +41,7 @@ printf '#!/usr/bin/env bash\necho success\n' >"$tmp/packaging-bin/gh"
 chmod +x "$tmp/packaging-bin/mise" "$tmp/packaging-bin/gh"
 pkg_path=$tmp/packaging-bin:$PATH
 # The stand-ins for curl, gh, goreleaser, flatpak, and the tools of Debian of the tests below, set before any subshell changes PATH.
+tools_path=$PATH
 curl_path=$tmp/packaging-curl:$PATH
 gh_path=$tmp/packaging-gh:$PATH
 goreleaser_path=$tmp/packaging-goreleaser:$PATH
@@ -210,7 +211,12 @@ chmod +x "$tmp/packaging-gh/gh"
     grep -qx 'runtime-version: "99.08"' packaging/flatpak/com.example.git.demo_app.yml &&
     [[ ! -s $tmp/packaging-gh.log ]] &&
     export GITHUB_ACTIONS=true &&
+    echo '# unrelated' >>upstream.env &&
     ! GH_FAIL=1 scripts/update/propose runtime 2>/dev/null &&
+    grep -qx '# unrelated' upstream.env &&
+    git checkout -q -- upstream.env &&
+    git diff --quiet main origin/build/runtime-99-08 -- upstream.env &&
+    scripts/update/propose upstream &&
     git ls-remote --exit-code --heads origin build/runtime-99-08 >/dev/null &&
     [[ $(git symbolic-ref --short HEAD) == main && -z $(git status --porcelain) && ! -s $tmp/packaging-gh.log ]] &&
     sed -i 's/^runtime-version: .*/runtime-version: "99.08"/' packaging/flatpak/com.example.git.demo_app.yml &&
@@ -233,13 +239,25 @@ chmod +x "$tmp/packaging-goreleaser/goreleaser"
     export PATH=$goreleaser_path &&
     sed -i -e 's/^UPSTREAM_REF=.*/UPSTREAM_REF=v0.1.0/' -e 's/^PACKAGE_RELEASE=.*/PACKAGE_RELEASE=2/' upstream.env &&
     mkdir -p dist/rpm/x86_64 dist/deb dist/windows dist/flatpak &&
-    touch dist/rpm/x86_64/demo-app-0.1.0-2.fc45.x86_64.rpm dist/deb/demo-app_0.1.0-2~debian.13~trixie_amd64.deb dist/windows/demo-app-0.1.0-2-x64.msi dist/windows/demo-app-0.1.0-2-arm64.exe dist/flatpak/demo_app-0.1.0-2-x86_64.flatpak dist/flatpak/demo_app-0.1.0-2-aarch64.flatpak &&
-    scripts/publish/release v0.1.0-2 2>/dev/null &&
-    [[ $(LC_ALL=C sort "$tmp/packaging-published" | tr '\n' ' ') == 'demo-app-0.1.0-2-arm64.exe demo-app-0.1.0-2-x64.msi demo-app-0.1.0-2.fc45.x86_64.rpm demo-app_0.1.0-2~debian.13~trixie_amd64.deb demo_app-0.1.0-2-aarch64.flatpak demo_app-0.1.0-2-x86_64.flatpak ' ]] &&
-    touch dist/demo-app-0.1.0-1.fc45.x86_64.rpm &&
+    ! scripts/publish/release v0.1.0-2 2>/dev/null &&
+    {
+      for file in dist/rpm/x86_64/demo-app-0.1.0-2.fc45.{x86_64,aarch64}.rpm \
+        dist/deb/demo-app_0.1.0-2~{debian.13~trixie,ubuntu.24.04~noble,ubuntu.26.04~resolute}_{amd64,arm64}.deb \
+        dist/windows/demo-app-0.1.0-2-{x64,arm64}.{msi,exe} dist/flatpak/demo_app-0.1.0-2-{x86_64,aarch64}.flatpak; do
+        echo package >"$file"
+      done
+    } &&
+    mv dist/windows/demo-app-0.1.0-2-arm64.exe "$tmp/missing.exe" &&
+    ! scripts/publish/release v0.1.0-2 2>/dev/null &&
+    [[ ! -f $tmp/packaging-published ]] &&
+    mv "$tmp/missing.exe" dist/windows/demo-app-0.1.0-2-arm64.exe &&
+    find dist -type f -printf '%f\n' | sort >"$tmp/expected-packages" &&
+    scripts/publish/release v0.1.0-2 &&
+    diff "$tmp/expected-packages" <(sort "$tmp/packaging-published") &&
+    echo stale >dist/demo-app-0.1.0-1.fc45.x86_64.rpm &&
     ! scripts/publish/release v0.1.0-2 2>/dev/null &&
     rm dist/demo-app-0.1.0-1.fc45.x86_64.rpm &&
-    touch dist/demo_app-main-1-x86_64.flatpak &&
+    echo stale >dist/demo_app-main-1-x86_64.flatpak &&
     ! scripts/publish/release v0.1.0-2 2>/dev/null &&
     rm -r dist &&
     git checkout -q -- upstream.env
@@ -366,23 +384,8 @@ wf=$dir/.github/workflows
   grep -qF 'if: ${{ !cancelled() && !needs.passed.outputs.run && !needs.reuse.outputs.run }}' "$wf/ci.yml" &&
   grep -qF 'select(startswith("packages-from-"))' "$wf/passed.yml"; } ||
   fail "packaging: the workflows do not mark the packages of a tree, take them on main, or publish them for the tag"
-# The step of passed.yml that gives the run whose packages the tag publishes: the run of the commit, or the run that its artifact packages-from-<ID> names while none of the artifacts of that run has expired, else none; and none where GitHub does not answer. The stand-in for gh gives the artifacts of a run from ARTIFACTS_<ID>, through the filter that it gets.
-awk '/^      - id: built$/ { f = 1 } f && /^        env:$/ { exit } f && p { sub(/^          /, ""); print } f && /^        run: \|$/ { p = 1 }' "$wf/passed.yml" >"$tmp/passed-built"
-mkdir "$tmp/passed-gh"
-cat >"$tmp/passed-gh/gh" <<'STUB'
-#!/usr/bin/env bash
-[[ -z ${GH_OFF:-} && $1 == api && $2 =~ ^repos/example/demo/actions/runs/([0-9]+)/artifacts$ && $3 == --jq ]] || exit 1
-var=ARTIFACTS_${BASH_REMATCH[1]}
-jq -r "$4" <<<"${!var:-{\"artifacts\":[]\}}"
-STUB
-chmod +x "$tmp/passed-gh/gh"
-built() { (cd "$tmp" && : >out && PATH=$tmp/passed-gh:$PATH GITHUB_REPOSITORY=example/demo GITHUB_OUTPUT=$tmp/out RUN=5 bash -e passed-built >/dev/null && cat out); }
-{
-  [[ $(built) == run=5 ]] &&
-    [[ $(ARTIFACTS_5='{"artifacts":[{"name":"ci-passed-x"},{"name":"packages-from-3"}]}' ARTIFACTS_3='{"artifacts":[{"name":"rpm-fc45-x86_64","expired":false}]}' built) == run=3 ]] &&
-    [[ $(ARTIFACTS_5='{"artifacts":[{"name":"packages-from-3"}]}' ARTIFACTS_3='{"artifacts":[{"name":"rpm-fc45-x86_64","expired":true}]}' built) == run= ]] &&
-    [[ $(GH_OFF=1 built) == run= ]]
-} || fail "packaging: passed.yml does not publish the packages of the run of the commit, or of the run that it took them from, or publishes expired ones"
+# shellcheck source=scripts/jobs/packaging-checks
+. "$(dirname "$0")/packaging-checks"
 render packaging-win --data 'project_name=Demo App Packaging' --data upstream=https://git.example.com:8443/demo-app.git --data 'packages=["windows"]'
 win=$tmp/packaging-win
 [[ ! -e $win/.copr && ! -e $win/.gitattributes && ! -e $win/packaging/rpm && ! -e $win/packaging/flatpak && ! -e $win/scripts/package/srpm && ! -e $win/scripts/package/flatpak && ! -e $win/scripts/update/crates && ! -e $win/scripts/update/runtime && ! -e $win/scripts/flatpak-image && ! -e $win/packaging/deb && ! -e $win/scripts/package/deb && ! -e $win/scripts/publish/apt ]] ||
@@ -452,7 +455,7 @@ chmod +x "$tmp/packaging-komac/komac" "$tmp/packaging-komac/curl"
   cd "$win" &&
     export PATH=$tmp/packaging-komac:$pkg_path &&
     grep -qx 'winget_id: DemoApp.DemoApp' .copier-answers.yml &&
-    grep -qx 'IDENTIFIER=DemoApp.DemoApp' scripts/publish/winget &&
+    grep -qxF "IDENTIFIER='DemoApp.DemoApp'" scripts/publish/winget &&
     GITHUB_TOKEN='' scripts/publish/winget v0.1.0-2 2>/dev/null &&
     [[ ! -e $tmp/packaging-komac.args ]] &&
     ! GITHUB_TOKEN=x scripts/publish/winget v0.1.0 2>/dev/null &&

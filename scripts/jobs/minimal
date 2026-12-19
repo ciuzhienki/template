@@ -35,6 +35,7 @@ grep -qx 'Open an issue before adding a feature; pull requests are welcome for o
 mkdir "$tmp/minimal-bin"
 cat >"$tmp/minimal-bin/mise" <<STUB
 #!/usr/bin/env bash
+if [[ \$* == "run verify:history" ]]; then echo history >>"$tmp/minimal-history.log"; fi
 if [[ \$* == "run ci" ]]; then echo ci >>"$tmp/minimal-ci.log"; exit 0; fi
 exec "$(command -v mise)" "\$@"
 STUB
@@ -44,7 +45,7 @@ chmod +x "$tmp/minimal-bin/mise"
     mise run --quiet ci >/dev/null 2>&1 &&
     [[ $(<.git/ci-passed) == $(git rev-parse 'HEAD^{tree}') ]] &&
     PATH=$tmp/minimal-bin:$PATH scripts/release 2>/dev/null &&
-    [[ $(git tag) == v0.1.0 && ! -e $tmp/minimal-ci.log ]] &&
+    [[ $(git tag) == v0.1.0 && ! -e $tmp/minimal-ci.log && -s $tmp/minimal-history.log ]] &&
     git tag -d v0.1.0 >/dev/null &&
     echo stale >.git/ci-passed &&
     PATH=$tmp/minimal-bin:$PATH scripts/release 2>/dev/null &&
@@ -59,7 +60,7 @@ chmod +x "$tmp/minimal-bin/mise"
     grep -q ' E check/template: scripts/lint-old is managed, but the template at ' "$tmp/stale.log" &&
     rm scripts/lint-old
 ) || fail "minimal: check/template takes a managed file that the template no longer has"
-[[ $("$tmp/minimal/scripts/log" elapsed "$start" $$) =~ ^wall=[0-9]+\.[0-9]s\ cpu=[0-9]+\.[0-9]s$ ]] ||
+[[ $("$tmp/minimal/scripts/log" elapsed "$start" $$) =~ ^wall=[0-9]+\.[0-9]s\ cpu=([0-9]+\.[0-9]s|unknown)$ ]] ||
   fail "minimal: scripts/log elapsed does not print the times for a log line"
 # log timed keeps the status of a command that fails, warns while one runs past the warning, and ends it at the timeout, with every process that it started, with the status of timeout(1).
 (

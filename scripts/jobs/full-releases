@@ -12,6 +12,7 @@ cat >"$tmp/bin/gh" <<STUB
 echo "\$*" >>"$tmp/gh.log"
 # GH_OFF: a gh that fails, as without a network; GH_QUEUE: a file of states that it answers with in turn, before GH_CI.
 [[ -z \${GH_OFF:-} ]] || exit 1
+if [[ -n \${GH_MOVE:-} ]]; then git -c core.hooksPath=/dev/null commit -q --allow-empty -m 'fix: move HEAD'; fi
 if [[ -s \${GH_QUEUE:-/dev/null} ]]; then
   head -n 1 "\$GH_QUEUE"
   sed -i 1d "\$GH_QUEUE"
@@ -78,6 +79,9 @@ log I "full releases v0.1.0, v0.1.1 for a pushed feature in a commit of its own,
     printf 'running\n' >"$tmp/gh.queue" &&
     ! GH_QUEUE=$tmp/gh.queue RELEASE_WAIT=0 scripts/release 2>/dev/null &&
     [[ -z $(git tag --points-at HEAD) ]] &&
+    ! GH_MOVE=1 scripts/release 2>"$tmp/moved.log" &&
+    grep -q 'HEAD changed' "$tmp/moved.log" &&
+    ! git rev-parse -q --verify refs/tags/v0.2.1 &&
     git reset -q --hard v0.2.0 &&
     git update-ref refs/remotes/origin/main "$remote"
 ) || fail "full: a release does not wait for CI after a push, or runs ci again for the tag"

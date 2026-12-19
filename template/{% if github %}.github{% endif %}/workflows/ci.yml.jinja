@@ -36,7 +36,7 @@ jobs:
     uses: ./.github/workflows/passed.yml
 
 {% endif %}
-  # `mise run ci`, once for each tree of files: a run on the same files as a run of this repository that passed, which scripts/ci-tree finds, such as main after the merge of a pull request or a run of the schedule, skips every step after it.
+  # `mise run ci`, once for each tree of files: a run on the same files as a run of this repository that passed, which scripts/ci-tree finds, such as main after the merge of a pull request or a run of the schedule, checks the history again and skips the checks of the files.
   check:
 {% if packaging and packages %}
     needs: passed
@@ -61,7 +61,7 @@ jobs:
           # For check:history.
           fetch-depth: 0
       - id: tree
-        run: scripts/ci-tree >>"$GITHUB_OUTPUT"
+        run: scripts/ci-tree -r >>"$GITHUB_OUTPUT"
         env:
           GH_TOKEN: {% raw %}${{ github.token }}{% endraw +%}
 {% if "rust" in languages %}
@@ -75,11 +75,12 @@ jobs:
         if: steps.tree.outputs.passed == ''
 {% endif %}
       - uses: jdx/mise-action@v5
-        if: steps.tree.outputs.passed == ''
 {% if packaging and packages %}
         with:
           cache: {% raw %}${{ !startsWith(github.ref, 'refs/tags/') }}{% endraw +%}
 {% endif %}
+      - if: steps.tree.outputs.passed != ''
+        run: mise run verify:history
       - if: steps.tree.outputs.passed == ''
         run: mise run init
       - if: steps.tree.outputs.passed == ''

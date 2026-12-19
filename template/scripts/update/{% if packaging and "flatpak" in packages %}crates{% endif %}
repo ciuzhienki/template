@@ -28,4 +28,5 @@ trap 'rm -rf "$work"' EXIT
 git clone --quiet --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_URL" "$work/repo"
 curl -fsSL -o "$work/flatpak-cargo-generator.py" \
   https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
-uv run --quiet "$work/flatpak-cargo-generator.py" "$work/repo/Cargo.lock" -o packaging/flatpak/cargo-sources.json
+uv run --quiet "$work/flatpak-cargo-generator.py" "$work/repo/Cargo.lock" -o "$work/cargo-sources.json"
+mv "$work/cargo-sources.json" packaging/flatpak/cargo-sources.json

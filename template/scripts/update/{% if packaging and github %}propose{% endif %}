@@ -19,16 +19,19 @@ fail() {
 for tool in gh git; do
   command -v "$tool" >/dev/null || fail "$tool not found"
 done
-# It resets the working tree on every exit, which would lose the work of a clone of a person.
-[[ ${GITHUB_ACTIONS:-} == true ]] || fail "runs in the Update workflow alone, since it resets the working tree (hint: commit the change on a branch of your own)"
+# The workflow owns this checkout and restores the files of each proposal when it returns to main.
+[[ ${GITHUB_ACTIONS:-} == true ]] || fail "runs in the Update workflow alone, since it restores the files it proposes (hint: commit the change on a branch of your own)"
 cd "$ROOT"
-git diff --quiet && exit 0
-trap 'git reset -q --hard && git switch -q main' EXIT
 # It sets the UPSTREAM_ variables alone.
 # shellcheck source=/dev/null
 . ./upstream.env
 case $1 in
 upstream)
+  files=(upstream.env)
+  if [[ -d packaging/flatpak ]]; then
+    files+=(packaging/flatpak/*.yml)
+    [[ ! -f packaging/flatpak/cargo-sources.json ]] || files+=(packaging/flatpak/cargo-sources.json)
+  fi
   # A branch of the type of its commit, as the commit-msg hook asks of a person who commits on it.
   branch=feat/package-${UPSTREAM_REF//./-}
   title="feat: package $UPSTREAM_NAME $UPSTREAM_REF"
@@ -36,6 +39,7 @@ upstream)
   ;;
 runtime)
   manifest=$(echo packaging/flatpak/*.yml)
+  files=("$manifest")
   runtime=$(sed -n 's/^runtime: *//p' "$manifest")
   version=$(sed -nE 's/^runtime-version: *"?([^"]*)"?$/\1/p' "$manifest")
   # The SDK extensions of a version of their own, such as llvm21, which scripts/update/runtime moves with the runtime, name the change too.
@@ -46,6 +50,10 @@ runtime)
   ;;
 *) fail "no change $1 (hint: upstream or runtime)" ;;
 esac
+git diff --cached --quiet || fail "the index holds other changes"
+git add -- "${files[@]}"
+git diff --cached --quiet && exit 0
+trap 'git restore --source=HEAD --staged --worktree -- "${files[@]}" && git switch -q main' EXIT
 if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
   if [[ -n $(gh pr list --head "$branch" --state all --json number --jq '.[].number') ]]; then
     log I "$branch has a pull request already"
@@ -55,7 +63,7 @@ if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
 fi
 # -C, since a run that failed to open the pull request may have left the branch here too.
 git switch -q -C "$branch"
-git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qam "$title"
+git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm "$title"
 git push -q --force origin "$branch"
 gh pr create --head "$branch" --title "$title" --body "$body"
 gh workflow run ci.yml --ref "$branch"

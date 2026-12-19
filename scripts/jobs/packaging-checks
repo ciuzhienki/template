@@ -1,0 +1,71 @@
+# Further checks of a packaging project, sourced by scripts/jobs/packaging.
+# shellcheck shell=bash disable=SC2154
+
+# Run the step that chooses a previous build with the same jq filter as the workflow.
+awk '/^      - id: built$/ { f = 1 } f && /^        env:$/ { exit } f && p { sub(/^          /, ""); print } f && /^        run: \|$/ { p = 1 }' "$wf/passed.yml" >"$tmp/passed-built"
+complete=$(sed -n '/^          COMPLETE: >-/,$ { /^            /p; }' "$wf/passed.yml")
+mkdir "$tmp/passed-gh"
+cat >"$tmp/passed-gh/gh" <<'STUB'
+#!/usr/bin/env bash
+[[ -z ${GH_OFF:-} && $1 == api && $2 =~ ^repos/example/demo/actions/runs/([0-9]+)(/artifacts\?per_page=100)?$ ]] || exit 1
+var=ARTIFACTS_${BASH_REMATCH[1]}
+if [[ -z ${BASH_REMATCH[2]} ]]; then
+  echo "${CONCLUSION:-success}"
+elif [[ $3 == --jq ]]; then
+  jq -r "$4" <<<"${!var}"
+else
+  echo "${!var}"
+fi
+STUB
+chmod +x "$tmp/passed-gh/gh"
+built() { (cd "$tmp" && : >out && PATH=$tmp/passed-gh:$tools_path GITHUB_REPOSITORY=example/demo GITHUB_OUTPUT=$tmp/out COMPLETE=$complete RUN=5 bash -e passed-built >/dev/null && cat out); }
+packages=$(jq -n --args '{artifacts: [$ARGS.positional[] | {name: ., expired: false}]}' \
+  "packages-passed-$(git -C "$dir" rev-parse 'HEAD^{tree}')" rpm-fc45-{x86_64,aarch64} flatpak-{x86_64,aarch64} \
+  windows-{x64,arm64} deb-{trixie,noble,resolute}-{amd64,arm64} apt-repository)
+pointer='{"artifacts":[{"name":"packages-from-3","expired":false}]}'
+empty='{"artifacts":[]}'
+{
+  [[ $(ARTIFACTS_5=$packages built) == run=5 ]] &&
+    [[ $(ARTIFACTS_5=$pointer ARTIFACTS_3=$packages built) == run=3 ]] &&
+    [[ $(ARTIFACTS_5=$empty built) == run= ]] &&
+    [[ $(ARTIFACTS_5=$pointer ARTIFACTS_3=$empty built) == run= ]] &&
+    [[ $(ARTIFACTS_5=$(jq 'del(.artifacts[0])' <<<"$packages") built) == run= ]] &&
+    [[ $(ARTIFACTS_5=$(jq 'del(.artifacts[2])' <<<"$packages") built) == run= ]] &&
+    [[ $(ARTIFACTS_5=$pointer ARTIFACTS_3=$(jq '.artifacts[-1].expired = true' <<<"$packages") built) == run= ]] &&
+    [[ $(ARTIFACTS_5=$packages CONCLUSION=failure built) == run= ]] &&
+    [[ $(GH_OFF=1 built) == run= ]]
+} || fail "packaging: passed.yml misses a complete build or takes an incomplete or unsigned one"
+
+# A failed crates update must leave the original files, including local edits, for a later retry.
+mkdir -p "$tmp/crates-bin" "$tmp/crates-source"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$tmp/crates-bin/curl"
+chmod +x "$tmp/crates-bin/curl"
+(
+  cd "$tmp/crates-source" &&
+    git init -q -b main &&
+    git commit -qm init --allow-empty &&
+    git tag v0.3.0 &&
+    cd "$dir" &&
+    manifest=packaging/flatpak/com.example.git.demo_app.yml &&
+    echo '# local' >>"$manifest" &&
+    cp "$manifest" "$tmp/before.yml" &&
+    cp upstream.env "$tmp/before.env" &&
+    ! PATH=$tmp/crates-bin:$tools_path GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$tmp/crates-source.insteadOf" GIT_CONFIG_VALUE_0=https://git.example.com:8443/demo-app.git \
+      scripts/update/upstream v0.3.0 2>"$tmp/crates-failed" &&
+    cmp upstream.env "$tmp/before.env" &&
+    cmp "$manifest" "$tmp/before.yml" &&
+    git checkout -q -- "$manifest"
+) || fail "packaging: a failed update changes the source of another proposal"
+
+# An apostrophe in a title must survive both shell assignments.
+render packaging-quote --data "project_name=O'Brien Packaging" --data project_slug=obrien-packaging \
+  --data upstream=https://git.example.com/demo-app.git --data 'packages=["windows"]'
+(
+  cd "$tmp/packaging-quote" &&
+    bash -n scripts/publish/winget &&
+    {
+      # shellcheck source=/dev/null
+      . ./upstream.env
+    } &&
+    [[ $UPSTREAM_NAME == "O'Brien" ]]
+) || fail "packaging: the title breaks the shell assignments"
