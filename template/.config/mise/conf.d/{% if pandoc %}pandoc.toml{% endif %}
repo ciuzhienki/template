@@ -1,8 +1,9 @@
 # TEMPLATE MANAGED
 [tools]
 bibtex-tidy = "latest"
-pandoc = "latest"
-"github:lierdakil/pandoc-crossref" = "latest"
+# Update these together. The filter must use the same JSON format as `Pandoc`.
+pandoc = "3.14"
+"github:lierdakil/pandoc-crossref" = "0.3.26b"
 
 [tasks."update:pandoc"]
 description = "Download the latest pandoc filters and citation style into vendor/pandoc/, the data directory that every conversion passes; a task of this name in mise.toml adds files"

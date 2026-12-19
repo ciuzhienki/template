@@ -25,8 +25,9 @@ node = "lts"
 "npm:axe-core" = "latest"
 "npm:stylelint" = "latest"
 bibtex-tidy = "latest"
-pandoc = "latest"
-"github:lierdakil/pandoc-crossref" = "latest"
+# Update these together. The filter must use the same JSON format as `Pandoc`.
+pandoc = "3.14"
+"github:lierdakil/pandoc-crossref" = "0.3.26b"
 
 # OpenTofu and nginx
 opentofu = "latest"
