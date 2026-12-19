@@ -190,8 +190,13 @@ async function openBrowser(chromium) {
 			"--remote-debugging-port=0",
 			"about:blank",
 		],
-		{ stdio: "ignore" },
+		{ stdio: ["ignore", "ignore", "pipe"] },
 	);
+	// Keep the end of the browser log for startup failures, even on a noisy runner.
+	let stderr = "";
+	child.stderr.setEncoding("utf8").on("data", (chunk) => {
+		stderr = (stderr + chunk).slice(-4096);
+	});
 	let failure;
 	let ws;
 	const exited = new Promise((done) => {
@@ -221,14 +226,21 @@ async function openBrowser(chromium) {
 	let send;
 	try {
 		const portFile = join(profile, "DevToolsActivePort");
-		for (let i = 0; i < 200 && !existsSync(portFile); i++) {
+		// The first launch can overlap a full-stack build. Wait for the complete port line, as Chromium creates the file before writing to it.
+		const deadline = Date.now() + 30000;
+		let port;
+		for (;;) {
 			if (failure) throw failure;
-			if (child.exitCode !== null || child.signalCode !== null) break;
+			const exit = child.signalCode ?? child.exitCode;
+			if (exit !== null)
+				throw new Error(`${chromium} exited (${exit}) before opening DevTools`);
+			if (existsSync(portFile))
+				port = readFileSync(portFile, "utf8").match(/^(\d+)\r?\n/)?.[1];
+			if (port) break;
+			if (Date.now() >= deadline)
+				throw new Error(`${chromium} did not open DevTools within 30s`);
 			await sleep(50);
 		}
-		if (!existsSync(portFile))
-			throw new Error(`${chromium} does not open DevTools`);
-		const port = readFileSync(portFile, "utf8").split("\n")[0];
 		const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
 			signal: AbortSignal.timeout(10000),
 		});
@@ -238,6 +250,7 @@ async function openBrowser(chromium) {
 		send = await connectDevTools(ws);
 	} catch (err) {
 		await stop();
+		if (stderr.trim()) console.error(stderr.trim());
 		throw err;
 	}
 	const evaluate = async (expression) => {

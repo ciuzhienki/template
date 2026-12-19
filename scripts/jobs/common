@@ -66,17 +66,27 @@ check() {
   log I "$name passes"
 }
 
+# Use the same browser for check:runner and both Dioxus jobs. The Ubuntu runner ships stable Chrome alongside a Chromium snapshot.
+find_browser() {
+  if [[ -n ${CHROME:-} ]]; then
+    command -v "$CHROME"
+  else
+    command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser
+  fi
+}
+
 # Runs test:a11y of a rendered Dioxus app, on its release bundle, when dx, the WebAssembly target, and Chromium are here, and logs why not otherwise. With a probe, the app shows text of too low a contrast, which test:a11y:dev must fail. The log of a failed run goes to the log of the job.
 a11y() {
-  local name=$1 probe=${2:-} dir=$tmp/$1 browser=${CHROME:-} tool
-  for tool in chromium chromium-browser google-chrome-stable google-chrome; do
-    [[ -n $browser ]] || browser=$(command -v "$tool" || true)
-  done
+  local name=$1 probe=${2:-} dir=$tmp/$1 browser
+  browser=$(find_browser || true)
+  [[ -n $browser || -z ${CHROME:-} ]] || fail "$name: cannot find CHROME=$CHROME"
   if ! command -v dx >/dev/null || [[ -z $browser ]] ||
     ! rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown; then
     log W "$name skips test:a11y (hint: install dx, the wasm32-unknown-unknown target, and Chromium)"
     return
   fi
+  local -x CHROME=$browser
+  log I "$name runs test:a11y with $CHROME"
   cache_target "$name"
   (cd "$dir" && mise run --quiet test:a11y >"$tmp/$name-a11y.log" 2>&1) || {
     cat "$tmp/$name-a11y.log"

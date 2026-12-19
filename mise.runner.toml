@@ -43,5 +43,5 @@ run = "arbitre --config-file .config/arbitre.yaml .github/workflows/*.yml"
 [tasks."check:runner"]
 run = [
   'for tool in cmake ninja cargo-nextest cargo-llvm-cov cargo-zigbuild zig dx nginx pandoc-crossref rpmbuild rpmspec sq gpgv rsync; do command -v "$tool" || { echo "Missing $tool" >&2; exit 1; }; done',
-  'command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser',
+  'source scripts/jobs/common && find_browser',
 ]
