@@ -53,6 +53,10 @@ _tasks:
   - command: ["scripts/update/runtime"]
     when: "{{ _copier_operation == 'copy' and packaging and 'flatpak' in packages }}"
 
+_migrations:
+  - command: ["bash", "{{ _copier_conf.src_path }}/starters/arbitre"]
+    when: "{{ _stage == 'after' and github }}"
+
 _message_after_copy: |
   Next, in {{ _copier_conf.dst_path }}:
 

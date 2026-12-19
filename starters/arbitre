@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# On the first update to `arbitre`, carry the project's rules across the rename.
+#
+# usage: arbitre
+set -euo pipefail
+
+old=.config/jactionlint.yaml
+new=.config/arbitre.yaml
+git cat-file -e "HEAD:$old" 2>/dev/null || exit 0
+git cat-file -e "HEAD:$new" 2>/dev/null && exit 0
+[[ -f $new && ! -L $new && ! -L .config ]] || exit 0
+# Only append to a fresh copy of the rules that the template ships.
+rules=$(cd "$(dirname "$0")/../template/.config" && pwd)
+cmp -s "$new" "$rules/{% if github %}arbitre.yaml{% endif %}" || exit 0
+git show "HEAD:$old" | sed '1,/^# endregion$/d' >>"$new"

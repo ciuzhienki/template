@@ -11,7 +11,7 @@ for extension in c cpp py rs js css; do
   grep -qx "$extension = md" "$tmp/full/.vale.ini" || fail "full: .vale.ini does not read the comments of .$extension files as Markdown"
 done
 setup full
-check full .config/mise/conf.d/{biome,cpp,github,pandoc,python,rust,web}.toml .config/{biome.base.jsonc,jactionlint.yaml,nextest.toml,pandoc.base.yaml} .github/workflows/ci.yml \
+check full .config/mise/conf.d/{biome,cpp,github,pandoc,python,rust,web}.toml .config/{biome.base.jsonc,arbitre.yaml,nextest.toml,pandoc.base.yaml} .github/workflows/ci.yml \
   .config/stylelint/{stylelint,rules/{focus-outline,nested-media,reduced-motion,state-class}}.mjs .browserslistrc stylelint.config.mjs docs/style/web.md \
   Cargo.toml CMakeLists.txt CMakePresets.json .clang-tidy pyproject.toml uv.lock src/main.rs src/main.cpp \
   src/main.test.cpp src/demo_app/__init__.py src/demo_app/test_demo_app.py docs/style/writing.md \

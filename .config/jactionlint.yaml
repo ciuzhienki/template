@@ -1,1 +1,0 @@
-../template/.config/{% if github %}jactionlint.yaml{% endif %}
