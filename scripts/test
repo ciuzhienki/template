@@ -32,6 +32,8 @@ export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 # starters/license names the holder after user.name, and uv init the author after user.name and user.email. The hooks run the tasks of a project, which mise runs only in a directory it trusts; it records the trust in its own state, kept here, so the configuration of this repository, which runs the tools, is trusted by path.
 export MISE_TRUSTED_CONFIG_PATHS=$tmp:$ROOT MISE_STATE_DIR=$tmp/mise-state
+# The runner already put the tools on PATH. Test generated projects without their release-only tools.
+if [[ ${MISE_ENV:-} == runner ]]; then unset MISE_ENV; fi
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=test GIT_CONFIG_KEY_1=user.email GIT_CONFIG_VALUE_1=test@example.com
 # Git and Copier read no configuration of the user, which could change a commit or the defaults of the answers.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 COPIER_SETTINGS_PATH=$tmp/copier-settings.yml

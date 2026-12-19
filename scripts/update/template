@@ -39,7 +39,7 @@ git -C "$src" add -A
 git -C "$src" commit -qm 'chore: snapshot'
 
 rendered=$tmp/rendered
-# The repository runs no CI of its own, so it takes no workflow of GitHub Actions.
+# The repository owns its CI workflow and installs the workflow linter through mise.runner.toml.
 copier copy --trust --defaults --skip-tasks --quiet --data web=true --data github=false "$src" "$rendered"
 
 # Rewrites `scripts/<path>` to `template/scripts/<path>` when `<path>` lives only in template/scripts/.

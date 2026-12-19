@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A manual run always tests the current toolchains, even on unchanged files.
+      - name: Find a successful run on the same files
+        id: tree
+        if: github.event_name != 'workflow_dispatch'
+        run: bash 'template/scripts/{% if github %}ci-tree{% endif %}' -r -s >>"$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Install system packages and Rust targets
+        if: steps.tree.outputs.passed == ''
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends nginx rpm rsync sq gpgv
+          rustup component add clippy rustfmt llvm-tools-preview
+          rustup target add wasm32-unknown-unknown aarch64-unknown-linux-gnu
+
+      - uses: jdx/mise-action@v5
+        with:
+          mise_env: ${{ steps.tree.outputs.passed == '' && 'runner' || '' }}
+
+      - name: Recheck history, secrets and versions
+        if: steps.tree.outputs.passed != ''
+        run: mise run verify:history
+
+      - name: Check the repository and all generated projects
+        if: steps.tree.outputs.passed == ''
+        env:
+          CARGO_BUILD_JOBS: 2
+          CMAKE_BUILD_PARALLEL_LEVEL: 2
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise run init
+          mise run ci
+
+      - uses: actions/upload-artifact@v7
+        if: steps.tree.outputs.file != '' && steps.tree.outputs.passed == ''
+        with:
+          name: ci-passed-${{ steps.tree.outputs.tree }}
+          path: ${{ steps.tree.outputs.file }}
+          if-no-files-found: error

@@ -95,7 +95,9 @@ A new module needs a job, listed in `scripts/test`, and a new script needs `git 
 
 The tools of a project are `latest`, or `lts` for Node.js, its images `latest`, and its Flatpak runtime and SDK extensions move with `update:runtime`; the actions of the workflows alone name a major version, which `mise run update:actions` moves to the newest, here in the workflows of `template/` and in a project in those that it owns, and `mise run test` warns of. Read the release notes of each before you commit it.
 
-Commit by the [rules of a project](README.md#change-the-project), and run `mise run ci` before opening a pull request. To release, run this on `main`. Copier copies and updates from the latest tag, and from the branch only while there is none:
+The [CI workflow](.github/workflows/ci.yml) runs on pull requests and pushes to `main`. It installs the tools in `mise.runner.toml` and runs `mise run ci` with the native C++ and RPM checks. When a successful run already checked the same files, `mise run verify:history` still checks the history, secrets, and versions. Start the workflow by hand to run the full suite again.
+
+Commit by the [rules of a project](README.md#change-the-project). To release, run this on a clean `main`. The `release` task waits for CI on the pushed commit before creating the tag. Copier copies and updates from the latest tag, and from the branch only while there is none:
 
 ```sh
 mise run bump && git push && mise run release && git push --follow-tags

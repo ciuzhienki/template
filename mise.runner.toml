@@ -1,0 +1,44 @@
+# Install the tools of the generated projects before scripts/test starts the parallel jobs.
+[tools]
+jactionlint = "latest"
+jq = "latest"
+
+# C++ and Python
+"github:cmakefmt/cmakefmt" = "latest"
+"pipx:clang-format" = "latest"
+"pipx:clang-tidy" = "latest"
+sccache = "latest"
+ruff = "latest"
+
+# Rust, cross-compilation, and `Dioxus`
+"aqua:taiki-e/cargo-llvm-cov" = "latest"
+cargo-insta = "latest"
+cargo-nextest = "latest"
+"aqua:rust-cross/cargo-zigbuild" = "latest"
+zig = "latest"
+cargo-binstall = "latest"
+"cargo:dioxus-cli" = "latest"
+
+# Web and `Pandoc`
+node = "lts"
+"npm:axe-core" = "latest"
+"npm:stylelint" = "latest"
+bibtex-tidy = "latest"
+pandoc = "latest"
+"github:lierdakil/pandoc-crossref" = "latest"
+
+# OpenTofu and nginx
+opentofu = "latest"
+tflint = "latest"
+"pipx:gixy-next" = "latest"
+"pipx:nginxfmt" = "latest"
+
+[tasks."lint:actions"]
+run = "jactionlint --config-file .config/jactionlint.yaml .github/workflows/*.yml"
+
+# The jobs can skip optional tools on a developer's machine. Require them on the runner.
+[tasks."check:runner"]
+run = [
+  'for tool in cmake ninja cargo-nextest cargo-llvm-cov cargo-zigbuild zig dx nginx pandoc-crossref rpmbuild rpmspec sq gpgv rsync; do command -v "$tool" || { echo "Missing $tool" >&2; exit 1; }; done',
+  'command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser',
+]

@@ -281,8 +281,12 @@ chmod +x "$tmp/packaging-engine"/*
     ! PATH=$flatpak_path LINT_FAILS=$tmp/packaging-lint-fails scripts/check/flatpak 2>/dev/null &&
     ! PATH=$tmp/packaging-nolint scripts/check/flatpak 2>"$tmp/packaging-nolint.log" &&
     grep -q ' E check/flatpak: no flatpak-builder-lint' "$tmp/packaging-nolint.log" &&
-    PATH=$tmp/packaging-engine:$tmp/packaging-nolint scripts/check/flatpak 2>/dev/null &&
-    grep -q "^docker run --rm --volume $dir:/mnt:z --workdir /mnt ghcr.io/flathub/flatpak-builder-lint:latest --exceptions --user-exceptions /mnt/.flatpak-builder/lint-exceptions.json manifest /mnt/packaging/flatpak/com.example.git.demo_app.yml\$" "$tmp/packaging-engine.log" &&
+    engine_path=$tmp/packaging-engine:$tmp/packaging-nolint &&
+    lint="docker run --rm --volume $dir:/mnt:z --workdir /mnt ghcr.io/flathub/flatpak-builder-lint:latest --exceptions --user-exceptions /mnt/.flatpak-builder/lint-exceptions.json" &&
+    manifest="manifest /mnt/packaging/flatpak/com.example.git.demo_app.yml" &&
+    GITHUB_ACTIONS='' PATH=$engine_path scripts/check/flatpak &&
+    GITHUB_ACTIONS=true PATH=$engine_path scripts/check/flatpak &&
+    diff -u <(printf '%s\n' "$lint $manifest" "$lint --gha-format $manifest") "$tmp/packaging-engine.log" &&
     ! scripts/check/flatpak bundle 2>/dev/null &&
     rm -r .flatpak-builder
 ) || fail "packaging: check/flatpak does not check the manifest with a linter, a container as the last resort, or fail without one"
