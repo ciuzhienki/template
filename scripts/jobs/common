@@ -83,7 +83,9 @@ a11y() {
     fail "$name: test:a11y fails on the first page of the starter"
   }
   if [[ $name == web ]]; then
-    grep -qF '<title>Demo App</title>' "$CARGO_TARGET_DIR/dx/demo-app/release/web/public/index.html" ||
+    local app
+    app=$(cd "$dir" && node scripts/dioxus-dir.mjs)
+    grep -qF '<title>Demo App</title>' "$app/release/web/public/index.html" ||
       fail "$name: the bundled index.html has the wrong title"
   fi
   if [[ -n $probe ]]; then

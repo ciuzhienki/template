@@ -42,8 +42,8 @@ run = "scripts/test/a11y -d {% raw %}{{ vars.a11y_pages }}{% endraw %}"
 {% if deploy %}
 
 # Deploy
-# A task of this name in `mise.toml` replaces this one, to pass the server or other options, which `scripts/deploy/dioxus` lists. The bundle is relative to `target/dx/<app>/`, which `scripts/deploy/dioxus` finds from `Cargo.toml`.
+# A task of this name in `mise.toml` replaces this one, to pass the server or other options, which `scripts/deploy/dioxus` lists. The bundle is relative to the directory that `scripts/dioxus-dir.mjs` prints.
 [tasks."deploy:dioxus"]
-description = "Build and ship the bundle, target/dx/<app>/{{ bundle }}, to the server: mise run deploy:dioxus -- [-n] [-b] [-t <target>] [-a <source>]... [-k <count>] [-r <command>] <host> [<path>]"
+description = "Build and ship {{ bundle }} of the app to the server: mise run deploy:dioxus -- [-n] [-b] [-t <target>] [-a <source>]... [-k <count>] [-r <command>] <host> [<path>]"
 run = "scripts/deploy/dioxus -s {{ bundle }}"
 {% endif %}

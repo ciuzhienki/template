@@ -116,8 +116,9 @@ chmod +x "$tmp/remote-shell" "$tmp/interrupted/rsync"
   cd "$tmp/fullstack" &&
     cp Cargo.toml "$tmp/Cargo.toml.orig" &&
     printf '\n[[bin]]\nname = "other"\npath = "src/main.rs"\n' >>Cargo.toml &&
-    mkdir -p "$tmp/dx-target/dx/other/release/web" &&
-    echo 4 >"$tmp/dx-target/dx/other/release/web/index.html" &&
+    dx=$(CARGO_TARGET_DIR=$tmp/dx-target node scripts/dioxus-dir.mjs --workspace) &&
+    mkdir -p "$dx/other/release/web" &&
+    echo 4 >"$dx/other/release/web/index.html" &&
     echo extra >"$tmp/extra.txt" &&
     CARGO_TARGET_DIR=$tmp/dx-target RSYNC_RSH=$tmp/remote-shell \
       scripts/deploy/dioxus -n -t x86_64-unknown-linux-gnu -s release/web -a "$tmp/extra.txt" server "$tmp/server" 2>/dev/null &&

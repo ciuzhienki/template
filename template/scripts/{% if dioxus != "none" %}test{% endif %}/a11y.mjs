@@ -3,7 +3,7 @@
 // The WCAG checks of test/a11y, and `accessibilityChecker` for a browser test of the project to run in each state of its page. `axe-core` looks at the page as it shows, run from DevTools, to which the content security policy of the page does not apply.
 //
 // usage: test/a11y.mjs <chromium> <axe.min.js> <platform> <profile> <path>...
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
 	existsSync,
 	mkdtempSync,
@@ -15,6 +15,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { dioxusDir } from "../dioxus-dir.mjs";
 
 // WCAG 2.0, 2.1, and 2.2 at levels A and AA.
 const TAGS = [
@@ -62,35 +63,6 @@ const TYPES = {
 };
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-
-// Returns the folder that `dx build` writes the bundle of the app in, for the profile: `dx` names it after the bin target that it builds, in the target directory of Cargo, as scripts/deploy/dioxus finds it.
-function bundleDir(profile) {
-	const metadata = JSON.parse(
-		execFileSync(
-			"cargo",
-			[
-				"metadata",
-				"--no-deps",
-				"--offline",
-				"--quiet",
-				"--format-version",
-				"1",
-			],
-			{
-				encoding: "utf8",
-			},
-		),
-	);
-	const manifest = resolve("Cargo.toml");
-	const pkg =
-		metadata.packages.find((p) => p.manifest_path === manifest) ??
-		metadata.packages[0];
-	const bins = pkg.targets
-		.filter((t) => t.kind.includes("bin"))
-		.map((t) => t.name);
-	const app = pkg.default_run ?? (bins.length === 1 ? bins[0] : pkg.name);
-	return join(metadata.target_directory, "dx", app, profile, "web");
-}
 
 // Serves `root` on a free port of the loopback, with index.html for any path that is no file.
 async function serveFiles(root) {
@@ -288,7 +260,7 @@ async function openBrowser(chromium) {
 }
 
 async function main([chromium, axePath, platform, profile, ...paths]) {
-	const dir = bundleDir(profile);
+	const dir = join(dioxusDir(), profile, "web");
 	const site =
 		platform === "fullstack"
 			? await runServer(dir)
