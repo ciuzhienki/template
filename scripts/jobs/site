@@ -20,8 +20,8 @@ chmod +x "$tmp/site-shell"
     ! mise run --quiet deploy:ssh -- server "$tmp/site-server" >"$tmp/site-deploy.log" 2>&1 &&
     grep -q 'nothing to ship' "$tmp/site-deploy.log" &&
     echo one >one.txt &&
-    mise run --quiet deploy:ssh -- -s one.txt server "$tmp/site-server" >/dev/null 2>&1 &&
-    [[ $(ls -A "$tmp/site-server/current/") == one.txt ]] &&
+    mise run --quiet deploy:ssh -- -s one.txt server "$tmp/site server" &&
+    [[ $(ls -A "$tmp/site server/current/") == one.txt && $(<"$tmp/site server/current/one.txt") == one ]] &&
     rm one.txt
 ) || fail "site: deploy:ssh ships without a source that the project names, or not the source that it passes"
 (

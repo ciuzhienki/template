@@ -33,7 +33,12 @@ addopts = "--durations=10"
 testpaths = ["src", "tests"]
 EOF
 package=${1//-/_}
-cat >"src/$package/test_$package.py" <<PY
+test_file=src/$package/test_$package.py
+if [[ -e $test_file || -L $test_file ]]; then
+  log W "keeps the existing $test_file"
+  exit 0
+fi
+cat >"$test_file" <<PY
 import $package
 
 

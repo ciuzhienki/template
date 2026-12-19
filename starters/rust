@@ -84,7 +84,10 @@ fi
 
 guard=''
 case $platform in
-none) exit 0 ;;
+none)
+  cargo generate-lockfile --quiet
+  exit 0
+  ;;
 web)
   features='default = ["web"]
 web = ["dioxus/web"]'
@@ -107,6 +110,8 @@ compile_error!(
 esac
 cargo add --quiet dioxus
 printf '\n[features]\n%s\n' "$features" >>Cargo.toml
+# The features add dependencies after `cargo add` writes the lock file.
+cargo generate-lockfile --quiet
 if ((main)); then
   log W "keeps the existing src/main.rs"
   exit 0

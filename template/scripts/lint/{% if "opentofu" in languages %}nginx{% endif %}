@@ -40,7 +40,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/conf.d" "$tmp/empty" "$tmp/home" "$tmp/temp"
 
-status=0
+status=0 block=0
 while IFS= read -r dir; do
   samples=$dir/nginx.samples.json
   if [[ ! -f $samples ]]; then
@@ -64,7 +64,7 @@ while IFS= read -r dir; do
   expression=$(jq -rn --arg dir "$ROOT/$dir" --arg samples "$ROOT/$samples" --args \
     '"base64encode(jsonencode({ for name in \($ARGS.positional | tojson) : name => templatefile(format(\"%s/%s\", \($dir | tojson), name), jsondecode(file(\($samples | tojson)))[name]) }))"' \
     "${names[@]}")
-  if ! output=$(cd "$tmp/empty" && tofu console -no-color <<<"$expression" 2>&1); then
+  if ! output=$(cd "$tmp/empty" && tofu console -no-color <<<"$expression"); then
     printf '%s\n' "$output" >&2
     log E "$dir: a template does not render with its values of nginx.samples.json"
     status=1
@@ -72,7 +72,8 @@ while IFS= read -r dir; do
   fi
   rendered=$(jq -r . <<<"$output" | base64 -d)
   while IFS= read -r name; do
-    jq -r --arg name "$name" '.[$name]' <<<"$rendered" >"$tmp/conf.d/${dir//\//%}%${name%.tftpl}"
+    ((++block))
+    jq -r --arg name "$name" '.[$name]' <<<"$rendered" >"$tmp/conf.d/$block-${dir//\//%}%${name%.tftpl}"
   done < <(jq -r 'keys[]' <<<"$rendered")
 done < <(printf '%s\n' "${templates[@]}" | sed -E 's|/[^/]*$||; t; s|.*|.|' | sort -u)
 ((status == 0)) || exit 1
@@ -82,10 +83,16 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -su
 for file in "$tmp"/conf.d/*; do
   # A listen port p moves to 20000 + p mod 40000, a socket of unix: stays; every certificate becomes that of the run.
   awk -v cert="$tmp/cert.pem" -v key="$tmp/key.pem" '
-    $1 == "listen" && $2 !~ /^unix:/ && match($0, /listen[ \t]+([^ \t;]*:)?[0-9]+/) {
+    $1 == "listen" && $2 !~ /^unix:/ && match($0, /listen[ \t]+([^ \t;]*:)?[0-9]+[ \t;]/) {
+      # Leave the delimiter and an address without a port alone.
+      RLENGTH--
       head = substr($0, 1, RSTART + RLENGTH - 1)
       port = head
       sub(/.*[^0-9]/, "", port)
+      if (port + 0 < 1 || port + 0 > 65535) {
+        print FILENAME ": invalid listen port " port > "/dev/stderr"
+        exit 1
+      }
       $0 = substr(head, 1, length(head) - length(port)) (20000 + port % 40000) substr($0, RSTART + RLENGTH)
     }
     $1 ~ /^ssl_(certificate|trusted_certificate|client_certificate)$/ { sub(/[^ \t].*/, $1 " " cert ";") }
@@ -117,7 +124,7 @@ EOF
 if command -v nginx >/dev/null; then
   output=$(nginx -t -e stderr -p "$tmp/" -c "$tmp/nginx.conf" 2>&1) || {
     printf '%s\n' "$output" >&2
-    log E "nginx -t fails on a server block, in conf.d/ as <directory>%<template> (hint: a directive that the nginx of this machine lacks needs its module, such as nginx-mod-stream)"
+    log E "nginx -t fails on a server block, in conf.d/ as <number>-<directory>%<template> (hint: a directive that the nginx of this machine lacks needs its module, such as nginx-mod-stream)"
     status=1
   }
 else

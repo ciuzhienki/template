@@ -27,5 +27,12 @@ grep -qx '    listen 8080;' infra/templates/nginx.conf ||
 grep -Fq '${port}' infra/templates/demo.nginx.conf.tftpl ||
   fail "opentofu: fmt:nginx edits an OpenTofu template"
 mise run --quiet lint:nginx
+cp infra/templates/demo.nginx.conf.tftpl .
+printf '{"demo.nginx.conf.tftpl":{"port":99999}}\n' >nginx.samples.json
+! mise run --quiet lint:nginx || fail "opentofu: lint:nginx misses an invalid port in a root template"
+mv infra/templates/demo.nginx.conf.tftpl "$tmp/nested"
+printf '{"demo.nginx.conf.tftpl":{"port":8081}}\n' >nginx.samples.json
+mise run --quiet lint:nginx
+mv "$tmp/nested" infra/templates/demo.nginx.conf.tftpl
 printf '{}\n' >infra/templates/nginx.samples.json
 ! mise run --quiet lint:nginx || fail "opentofu: lint:nginx accepts a template without sample values"

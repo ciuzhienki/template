@@ -284,6 +284,15 @@ disable = ["MD033"]
     git checkout -q -- .
 ) || fail "full: check/template does not enforce owned, region-managed, and managed files"
 
+# A project may have tests before it has a manifest.
+(
+  mkdir -p "$tmp/existing/src/demo_app" &&
+    cd "$tmp/existing" &&
+    echo '# keep' >src/demo_app/test_demo_app.py &&
+    bash "$src/starters/python" demo-app &&
+    grep -qx '# keep' src/demo_app/test_demo_app.py
+) || fail "full: starters/python overwrites an existing test"
+
 # The releases of the project rendered above, in a file of their own for its length.
 # shellcheck source=scripts/jobs/full-releases
 . "$(dirname "$0")/full-releases"
@@ -299,10 +308,17 @@ disable = ["MD033"]
     sed -i 's|<id>org.example.demo_app</id>|&\n  <name>Demo \&amp; App</name>\n  <summary>Demos things</summary>|' packaging/org.example.demo_app.metainfo.xml &&
     printf '[Desktop Entry]\nType=Application\nName=Old\nComment=Old\nExec=demo-app\n\n[Desktop Action new]\nName=New window\n' >packaging/demo-app.desktop &&
     git add -A &&
+    mkdir -p vendor archives &&
+    printf '{"description":"old","icons":[{"src":"keep.png"}]}\n' >demo.webmanifest &&
+    cp demo.webmanifest vendor/demo.webmanifest &&
+    cp demo.webmanifest archives/demo.webmanifest &&
     ! mise run --quiet lint:description 2>/dev/null &&
     mise run --quiet fmt:description >/dev/null 2>&1 &&
     mise run --quiet lint:description &&
     [[ $(scripts/description --print) == "$text" ]] &&
+    jq -e --arg text "$text" '.description == $text and .icons[0].src == "keep.png"' demo.webmanifest &&
+    jq -e '.description == "old"' vendor/demo.webmanifest archives/demo.webmanifest &&
+    rm demo.webmanifest vendor/demo.webmanifest archives/demo.webmanifest &&
     grep -qxF 'description = "A demo of \"quotes\" & links, from code."' Cargo.toml &&
     grep -qxF 'description = "A demo of \"quotes\" & links, from code."' pyproject.toml &&
     grep -qxF 'description: "A demo of \"quotes\" & links, from code."' .copier-answers.yml &&
