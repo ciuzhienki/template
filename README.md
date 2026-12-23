@@ -77,6 +77,13 @@ run = [
 ]
 ```
 
+For several independent Cargo workspaces, list their directories in the formatting task in `mise.toml`. Include `.` for a workspace at the project root. Each listed workspace includes its member packages. The commit hook formats only staged Rust files. Keep test and `clippy` options in their own tasks when workspaces have different features.
+
+```toml
+[tasks."fmt:rust"]
+run = "scripts/fmt/rust . device device/python 'tools/demo app'"
+```
+
 The template selects the latest tools in `.config/mise/conf.d/`. For documents, `mise install` installs the version of `pandoc` that `pandoc-crossref` was built with, so the two agree on the JSON format. Run `pandoc` with mise active or use `mise exec -- pandoc` to select that version.
 
 By default the project keeps no tool lock files. The lock for `pandoc-crossref` selects the matching `pandoc` indirectly, without a separate lock entry for it. A project that wants one runs `mise lock` in its root, which writes two: `mise.lock` for the tools of `mise.toml`, and `.config/mise/mise.lock` for those of the template. Commit both, since `mise install --locked`, which `jdx/mise-action` runs once it finds a lock file, fails on a tool that neither lists.

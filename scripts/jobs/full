@@ -137,6 +137,27 @@ if cargo fmt --version >/dev/null 2>&1; then
       rm src/other.rs &&
       git checkout -q -- src/main.rs
   ) || fail "full: fmt/rust formats a file outside the commit, fails for its syntax error, or does neither for one in it"
+  (
+    cd "$tmp/full" &&
+      dir='tools/other crate' &&
+      mkdir -p "$dir/src" &&
+      printf '[workspace]\n[package]\nname = "other"\nversion = "0.1.0"\nedition = "2024"\n' >"$dir/Cargo.toml" &&
+      printf 'pub fn  other(){}\n' >"$dir/src/lib.rs" &&
+      printf 'fn  main(){}\n' >src/main.rs &&
+      git add "$dir" &&
+      LS_FILES=staged scripts/fmt/rust . "$dir" &&
+      grep -qx 'pub fn other() {}' "$dir/src/lib.rs" &&
+      grep -qx 'fn  main(){}' src/main.rs &&
+      printf 'pub fn  other(){}\n' >"$dir/src/lib.rs" &&
+      ! scripts/fmt/rust . "$dir" missing 2>/dev/null &&
+      grep -qx 'fn  main(){}' src/main.rs &&
+      scripts/fmt/rust . "$dir" &&
+      grep -qx 'pub fn other() {}' "$dir/src/lib.rs" &&
+      grep -qx 'fn main() {}' src/main.rs &&
+      git reset -q -- "$dir" &&
+      git checkout -q -- src/main.rs &&
+      rm -r "$dir"
+  ) || fail "full: fmt/rust missed a separate workspace or formatted an unstaged file"
 fi
 
 # A link to a file that does not exist fails, and one inside code is not a link.
