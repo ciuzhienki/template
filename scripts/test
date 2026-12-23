@@ -15,7 +15,7 @@ if [[ ${1:-} == --restricted ]]; then
   restricted=1
   shift
 fi
-all=(minimal full cpp opentofu web fullstack site pandoc packaging github)
+all=(minimal full cpp opentofu web fullstack site pandoc packaging follow webhook github)
 names=("${@:-${all[@]}}")
 for name in "${names[@]}"; do
   [[ " ${all[*]} " == *" $name "* ]] || fail "no job $name (hint: one of ${all[*]})"

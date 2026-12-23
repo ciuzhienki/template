@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# The job of scripts/test for the webhook that starts a packaging project once its upstream project publishes a release: infra/ for an upstream project on GitHub, on GitLab, and on another host, and the relay, with tests/webhook/. It plans, but deploys nothing.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+# The providers stay in the cache of the user, as they take hundreds of megabytes.
+export TF_PLUGIN_CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/template-test/tofu
+mkdir -p "$TF_PLUGIN_CACHE_DIR"
+has_node=0
+if command -v node >/dev/null; then has_node=1; else log W "webhook skips the relay (hint: install Node.js)"; fi
+
+# Renders a packaging project with the webhook of an upstream project.
+webhook() {
+  local project=$1 upstream=$2
+  shift 2
+  render "$project" --data 'project_name=Demo App Packaging' --data "upstream=$upstream" --data 'packages=["rpm"]' --data webhook=true "$@"
+}
+# Checks that the modules of a project validate once it has a lock file, and that the relay takes the settings that infra/main.tf gives it, without which it does not start.
+settings() {
+  local project=$1 secret=$2 dir=$tmp/$1 lines
+  (cd "$dir" && mise exec -- tofu -chdir=infra init -backend=false -input=false >/dev/null && mise run --quiet check:tofu) ||
+    fail "$project: check:tofu fails"
+  ((has_node)) || return 0
+  mapfile -t lines < <(sed -nE 's/^    ([A-Z_]+) += "(.*)"$/\1=\2/p' "$dir/infra/main.tf")
+  env "${lines[@]}" TARGET_TOKEN=token WEBHOOK_SECRET="$secret" \
+    node --input-type=module -e "import { createRelay } from '$dir/infra/webhook/relay.mjs'; createRelay(process.env);" ||
+    fail "$project: the relay refuses the settings of infra/main.tf: ${lines[*]}"
+}
+
+webhook webhook https://github.com/example/demo-app.git --data follow=true
+dir=$tmp/webhook
+(cd "$dir" && ! mise run --quiet check:tofu 2>"$tmp/webhook-tofu.log" && grep -q 'tofu -chdir=infra init -backend=false' "$tmp/webhook-tofu.log") ||
+  fail "webhook: check:tofu passes without a lock file, or does not say how to write one"
+settings webhook 'a secret of the test'
+setup webhook
+check webhook .tflint.hcl .config/mise/conf.d/opentofu.toml scripts/{check,lint}/tofu infra/{main.tf,.terraform.lock.hcl} \
+  docs/webhook.md infra/webhook/{.dockerignore,.env.example,Dockerfile,main.tf,relay.mjs,server.mjs,sources.mjs,targets.mjs,worker.mjs}
+{ [[ ! -e $dir/scripts/lint/nginx ]] && ! grep -q nginx "$dir/.config/mise/conf.d/opentofu.toml" && grep -qx '.terraform/' "$dir/.gitignore" && grep -qxF '*.tfvars' "$dir/.gitignore"; } ||
+  fail "webhook: the project gets the nginx tasks of an OpenTofu project, or Git takes its state or variables"
+{ grep -qx '    TARGET_WORKFLOW = "follow.yml"' "$dir/infra/main.tf" && grep -qx 'resource "github_repository_webhook" "release" {' "$dir/infra/main.tf"; } ||
+  fail "webhook: an upstream project on GitHub does not get its webhook, or does not start Follow"
+
+cp "$src"/tests/webhook/* "$dir/infra/webhook/"
+(
+  cd "$dir/infra/webhook" &&
+    mise exec -- tofu init -backend=false -input=false >/dev/null &&
+    mise exec -- tofu test &&
+    { ((! has_node)) || node --test; }
+) || fail "webhook: the relay or its module fails its tests"
+
+# The other hosts, side by side, now that the cache holds the providers. A project without Follow starts Update.
+webhook webhook-gitlab https://gitlab.com/group/sub/demo-app.git
+webhook webhook-forgejo git@code.example.org:example/demo-app.git
+settings webhook-gitlab "whsec_$(printf 'a secret of the test' | base64)" &
+gitlab=$!
+settings webhook-forgejo 'a secret of the test' &
+forgejo=$!
+wait "$gitlab"
+wait "$forgejo"
+{ grep -qx '    SOURCE_REPO     = "group/sub/demo-app"' "$tmp/webhook-gitlab/infra/main.tf" &&
+  grep -qx '    TARGET_WORKFLOW = "update.yml"' "$tmp/webhook-gitlab/infra/main.tf" &&
+  ! grep -q 'resource "github_' "$tmp"/webhook-{gitlab,forgejo}/infra/main.tf; } ||
+  fail "webhook: a group of GitLab loses its path, a project without Follow does not start Update, or another host gets a webhook of GitHub"
+log I "webhook plans the relay, and validates infra/ for three hosts"

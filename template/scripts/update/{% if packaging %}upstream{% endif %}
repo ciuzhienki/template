@@ -2,7 +2,8 @@
 # TEMPLATE MANAGED
 # Points every package at a release of the upstream project: UPSTREAM_REF and PACKAGE_RELEASE of upstream.env, and where present, the Flatpak manifest with its crates; the RPM spec takes them from scripts/package/srpm. Without a tag, it takes the latest release, and changes nothing when the packages build it already, or when the upstream project has no release yet. A release of an upstream project on GitHub is one that its CI published, neither a draft nor a prerelease, so that a tag whose CI failed waits for its release; elsewhere, it is the latest tag of a version.
 #
-# usage: update/upstream [<tag>]
+# usage: update/upstream [-l | <tag>]
+#   -l   print the tag of the latest release, or nothing without one, and change nothing
 #   tag  the tag of a release of the upstream project, such as v0.1.0
 set -euo pipefail
 
@@ -21,7 +22,12 @@ usage() {
   exit 1
 }
 
-(($# <= 1)) || usage
+print=0
+if [[ ${1:-} == -l ]]; then
+  print=1
+  shift
+fi
+(($# + print <= 1)) && [[ ${1:-} != -* ]] || usage
 for tool in curl git jq; do
   command -v "$tool" >/dev/null || fail "$tool not found"
 done
@@ -52,6 +58,10 @@ tag=${1:-}
 if [[ -z $tag ]]; then
   list=$(releases) || fail "cannot list the releases of $UPSTREAM_URL (hint: check the network; on GitHub, set GITHUB_TOKEN for a higher limit of requests)"
   tag=$(sed -nE '/^v[0-9]+\.[0-9]+\.[0-9]+$/p' <<<"$list" | sort -V | tail -n 1)
+  if ((print)); then
+    [[ -z $tag ]] || echo "$tag"
+    exit 0
+  fi
   if [[ -z $tag ]]; then
     log I "$UPSTREAM_NAME has no release yet"
     exit 0

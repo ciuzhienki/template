@@ -1,0 +1,119 @@
+# region TEMPLATE MANAGED
+# endregion
+{% set provider = {"github.com": "github", "gitlab.com": "gitlab"}.get(upstream_host, "forgejo") %}
+# Starts {{ "follow.yml" if follow else "update.yml" }} of this repository when {{ upstream_title }} publishes a release. docs/webhook.md describes the tokens and the deployment.
+terraform {
+  required_version = ">= 1.8"
+
+{% if provider != "gitlab" %}
+  required_providers {
+{% if provider == "github" %}
+    github = {
+      source  = "integrations/github"
+      version = "~> 6.0"
+    }
+{% endif %}
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.0"
+    }
+  }
+
+{% endif %}
+  # The state and a saved plan contain both secrets of the relay, so OpenTofu refuses to write either without encryption.
+  encryption {
+    key_provider "pbkdf2" "passphrase" {
+      passphrase = var.state_passphrase
+    }
+    method "aes_gcm" "passphrase" {
+      keys = key_provider.pbkdf2.passphrase
+    }
+    state {
+      method   = method.aes_gcm.passphrase
+      enforced = true
+    }
+    plan {
+      method   = method.aes_gcm.passphrase
+      enforced = true
+    }
+  }
+}
+
+variable "account_id" {
+  description = "The ID of the Cloudflare account that runs the relay"
+  type        = string
+}
+
+variable "state_passphrase" {
+  description = "The passphrase that encrypts the state, of at least 16 characters"
+  type        = string
+  sensitive   = true
+}
+
+variable "target_token" {
+  description = "A fine-grained GitHub token with write access to the Actions of this repository alone"
+  type        = string
+  sensitive   = true
+}
+{% if provider == "gitlab" %}
+
+variable "webhook_secret" {
+  description = "The signing token that GitLab shows when you add the webhook"
+  type        = string
+  sensitive   = true
+}
+{% else %}
+
+resource "random_password" "webhook" {
+  length  = 64
+  special = false
+}
+{% endif %}
+
+module "webhook" {
+  source = "./webhook"
+
+  account_id     = var.account_id
+  name           = "{{ project_slug }}-webhook"
+  target_token   = var.target_token
+  webhook_secret = {{ "var.webhook_secret" if provider == "gitlab" else "random_password.webhook.result" }}
+
+  settings = {
+    SOURCE_PROVIDER = "{{ provider }}"
+    SOURCE_REPO     = "{{ upstream_path }}"
+    TARGET_PROVIDER = "github"
+    TARGET_REPO     = "{{ upstream_owner or "owner" }}/{{ project_slug }}"
+    TARGET_WORKFLOW = "{{ "follow.yml" if follow else "update.yml" }}"
+    TARGET_REF      = "main"
+  }
+}
+{% if provider == "github" %}
+
+provider "github" {
+  owner = "{{ upstream_owner }}"
+}
+
+resource "github_repository_webhook" "release" {
+  repository = "{{ upstream_path.split("/")[-1] }}"
+  events     = ["release"]
+
+  configuration {
+    url          = module.webhook.url
+    content_type = "json"
+    secret       = random_password.webhook.result
+  }
+}
+{% endif %}
+
+output "url" {
+  description = "The address of the relay, for the webhook of the upstream repository"
+  value       = module.webhook.url
+}
+{% if provider == "forgejo" %}
+
+output "webhook_secret" {
+  description = "The secret for the webhook of the upstream repository"
+  value       = random_password.webhook.result
+  sensitive   = true
+}
+{% endif %}

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# The job of scripts/test for a packaging project that publishes the releases of its upstream project without a person: its workflows, the run whose packages the tag of a proposal publishes, and update/follow, with tests/update/.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+render follow --data 'project_name=Demo App Packaging' --data upstream=https://github.com/example/demo-app.git --data follow=true
+setup follow
+check follow .github/workflows/{ci,follow,packages,passed,release,update}.yml scripts/update/{follow,propose,upstream}
+dir=$tmp/follow
+[[ ! -e $dir/infra && ! -e $dir/.config/mise/conf.d/opentofu.toml ]] || fail "follow: a project without a webhook gets the files of one"
+
+# The step of passed.yml that chooses the run, with a stand-in for gh that lists RUNS through the filter that it gets: the newest of those for a push to main and of those that Follow started on the branch of the proposal, if it passed.
+awk '/^      - id: run$/ { f = 1 } f && /^        env:$/ { exit } f && p { sub(/^          /, ""); print } f && /^        run: \|$/ { p = 1 }' "$dir/.github/workflows/passed.yml" >"$tmp/follow-passed"
+mkdir "$tmp/follow-gh"
+# shellcheck disable=SC2016 # The stand-in expands them.
+printf '#!/usr/bin/env bash\njq -r "${!#}" <<<"$RUNS"\n' >"$tmp/follow-gh/gh"
+chmod +x "$tmp/follow-gh/gh"
+# Prints the run that the step takes for the tag v0.10.2-1 from lines of an ID, an event, a branch, and a conclusion, newest first.
+passed() {
+  RUNS=$(jq -Rn '[inputs | split(" ") | {databaseId: (.[0] | tonumber), event: .[1], headBranch: .[2], conclusion: .[3]}]') \
+    PATH=$tmp/follow-gh:$PATH GITHUB_REPOSITORY=example/demo GITHUB_SHA=0 GITHUB_REF_NAME=v0.10.2-1 \
+    GITHUB_WORKFLOW_REF=example/demo/.github/workflows/ci.yml@refs/tags/v0.10.2-1 GITHUB_OUTPUT=$tmp/follow-output \
+    bash -e "$tmp/follow-passed" >/dev/null
+  sed -n 's/^run=//p' "$tmp/follow-output"
+  rm "$tmp/follow-output"
+}
+{
+  [[ $(passed <<<'5 push main success') == 5 ]] &&
+    [[ $(passed <<<'5 workflow_dispatch feat/package-v0-10-2 success') == 5 ]] &&
+    [[ $(passed <<<$'7 workflow_dispatch feat/package-v0-10-2 failure\n5 push main success') == '' ]] &&
+    [[ $(passed <<<$'9 pull_request feat/package-v0-10-2 action_required\n8 workflow_dispatch main success\n7 workflow_dispatch feat/package-v0-10 success\n6 workflow_dispatch feat/package-v0x10-2 success') == '' ]]
+} || fail "follow: passed.yml does not take the run of the proposal, or takes that of another branch, of a pull request, or one that failed"
+
+cp "$src/tests/update/follow.test.bats" "$dir/scripts/update/"
+(cd "$dir" && bats scripts/update/follow.test.bats) || fail "follow: update/follow fails its tests"
+log I "follow publishes the releases of its upstream project"

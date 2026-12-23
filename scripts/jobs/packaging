@@ -30,6 +30,10 @@ setup packaging
 check packaging .copr/Makefile .gitattributes .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env packaging/rpm/demo-app.spec packaging/windows/demo-app.wxs \
   packaging/deb/{control,rules} scripts/package/{srpm,deb,flatpak,windows} scripts/check/flatpak scripts/update/{upstream,crates,runtime,propose} scripts/publish/{release,apt,winget} scripts/{flatpak-image,describe} \
   .github/workflows/{ci,packages,release,update}.yml
+# Only a project that asks for them publishes releases without a person or has a webhook.
+{ [[ ! -e $dir/.github/workflows/follow.yml && ! -e $dir/scripts/update/follow && ! -e $dir/infra && ! -e $dir/.config/mise/conf.d/opentofu.toml ]] &&
+  ! grep -qiE 'follow|workflow_dispatch"' "$dir"/.github/workflows/{ci,passed}.yml; } ||
+  fail "packaging: a project gets Follow or the webhook, which are off by default"
 # A release tags v<version>-<release> of the spec, once UPSTREAM_REF is the tag of that version and CI passed on the commit on GitHub, as the stand-in for gh answers, without running ci, which the stand-in for mise records as the job full does; the first one tags the initial commit, as main has no other before it.
 mkdir "$tmp/packaging-bin"
 cat >"$tmp/packaging-bin/mise" <<STUB
@@ -403,7 +407,7 @@ printf 'fn main() {}\n' >"$wup/src/main.rs"
     [[ ! -e $wup/target ]] &&
     git checkout -q -- upstream.env
 ) || fail "packaging: the Windows package of a release does not refuse a Cargo.toml of another version before it builds $(cat "$tmp/packaging-win.log")"
-# update/upstream takes, of an upstream project on GitHub, the latest release that its CI published, past a draft, a prerelease, and a tag without a release, with the commit of its tag, through a stand-in for curl and a Git that reads the address of GitHub as a folder here; elsewhere, the latest tag of a version. The time of the Update workflow comes from the name of the project.
+# update/upstream takes, of an upstream project on GitHub, the latest release that its CI published, past a draft, a prerelease, and a tag without a release, with the commit of its tag, through a stand-in for curl and a Git that reads the address of GitHub as a folder here; elsewhere, the latest tag of a version. With -l, it only prints that tag. The time of the Update workflow comes from the name of the project.
 gup=$tmp/packaging-gh-upstream
 mkdir -p "$gup"
 (cd "$gup" && git init -q -b main && git commit -q --allow-empty -m one && git tag v0.2.0 && git commit -q --allow-empty -m two && git tag v0.3.0 && git tag v0.4.0 && git tag v0.10.0) ||
@@ -411,15 +415,20 @@ mkdir -p "$gup"
 (
   cd "$win" &&
     sed -i 's|^UPSTREAM_URL=.*|UPSTREAM_URL=https://github.com/demo/demo-app.git|' upstream.env &&
+    cp upstream.env "$tmp/packaging-listed.env" &&
+    [[ $(PATH=$curl_path scripts/update/upstream -l) == v0.3.0 ]] &&
+    ! scripts/update/upstream -l v0.3.0 2>/dev/null &&
+    cmp upstream.env "$tmp/packaging-listed.env" &&
     PATH=$curl_path GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$gup.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/demo/demo-app.git \
       scripts/update/upstream 2>"$tmp/packaging-upstream.log" &&
     grep -qx UPSTREAM_REF=v0.3.0 upstream.env &&
     grep -q "the packages build v0.3.0, at $(git -C "$gup" rev-parse v0.3.0)" "$tmp/packaging-upstream.log" &&
     grep -q 'https://api.github.com/repos/demo/demo-app/releases' "$tmp/packaging-curl.log" &&
     sed -i -e "s|^UPSTREAM_URL=.*|UPSTREAM_URL=file://$gup|" -e 's/^UPSTREAM_REF=.*/UPSTREAM_REF=main/' upstream.env &&
+    [[ $(scripts/update/upstream -l) == v0.10.0 ]] &&
     scripts/update/upstream 2>"$tmp/packaging-upstream.log" &&
     grep -qx UPSTREAM_REF=v0.10.0 upstream.env &&
-    [[ $(wc -l <"$tmp/packaging-curl.log") == 1 ]] &&
+    [[ $(wc -l <"$tmp/packaging-curl.log") == 2 ]] &&
     git checkout -q -- upstream.env &&
     grep -qE '^    - cron: "([1-9]|[1-5][0-9]) ([0-9]|1[0-9]|2[0-3]) \* \* \*"$' .github/workflows/update.yml
 ) || fail "packaging: update/upstream does not take the latest published release on GitHub or the latest tag elsewhere, or the Update workflow has no time of its own $(cat "$tmp/packaging-upstream.log")"

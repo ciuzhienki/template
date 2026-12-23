@@ -1,0 +1,42 @@
+# TEMPLATE MANAGED
+# Publishes a new release of {{ upstream_title }} with scripts/update/follow, one step for each run. The first run proposes the release, and the next one merges and tags it once CI has passed. The job notify of ci.yml starts it{% if webhook %}, and so does the webhook of infra/{% endif %}. A run by hand looks for a release at once.
+name: Follow
+
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run:
+        description: The run of CI that is about to end
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: {% raw %}${{ github.workflow }}{% endraw +%}
+
+jobs:
+  follow:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+{% if "flatpak" in packages %}
+      # scripts/update/crates runs a script of Python with `uv`.
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: uv
+          cache: false
+{% endif %}
+      - run: scripts/update/follow
+        env:
+          GH_TOKEN: {% raw %}${{ github.token }}{% endraw +%}
+          NOTIFYING_RUN: {% raw %}${{ inputs.ci_run }}{% endraw +%}

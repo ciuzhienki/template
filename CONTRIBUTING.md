@@ -42,7 +42,7 @@ To keep option combinations from multiplying, tasks are split into independent *
 
 To separate template updates from project edits, every file in the tree declares its ownership through [managed, mixed, and owned](README.md#background) `TEMPLATE MANAGED` marks. In this repository, [`scripts/lint/marks`](scripts/lint/marks) enforces those marks; in each generated project, [`check/template`](template/scripts/check/template) checks for drift against the recorded template version, and [`update/template`](template/scripts/update/template) preserves owned files that the template drops.
 
-Because no single project exercises every option, the verification suite renders multiple combinations in parallel *jobs*. Each job runs formatting, commits through the hooks, runs `check/template`, and exercises the relevant scripts and toolchains.
+Because no single project exercises every option, the verification suite renders multiple combinations in parallel *jobs*. Each job runs formatting, commits through the hooks, runs `check/template`, and exercises the relevant scripts and toolchains. A project receives everything in the tree, so the longer tests of its files lie in [`tests/`](tests/), and a job copies them beside those files in the project that it renders.
 
 <!-- Optional. The code map. Where to start reading, and the main entry points by the names of Architecture, without the layout that `general.md` gives. -->
 
@@ -52,7 +52,7 @@ Start with [`copier.yml`](copier.yml), which defines the options, derived flags,
 
 <!-- Optional. What developers install by hand first. -->
 
-The jobs run the starters, so they need Rust with `rustup`, CMake with a compiler, and the network, on Linux. A job skips a check whose tool is missing, and says so. The jobs `web` and `fullstack` run `test:a11y` with `dx`, the `wasm32-unknown-unknown` target, and Chromium, which `CHROME` may name. The job `opentofu` checks nginx server blocks with the nginx of the system where installed. They build into `~/.cache/template-test/`, which takes some minutes and about 3.5 GB at first; delete it to start over.
+The jobs run the starters, so they need Rust with `rustup`, CMake with a compiler, and the network, on Linux. A job skips a check whose tool is missing, and says so. The jobs `web` and `fullstack` run `test:a11y` with `dx`, the `wasm32-unknown-unknown` target, and Chromium, which `CHROME` may name. The job `opentofu` checks nginx server blocks with the nginx of the system where installed. The job `webhook` tests the relay with Node.js 24 or later, and plans its deployment without an account. They build into `~/.cache/template-test/`, which takes some minutes and about 3.5 GB at first; delete it to start over.
 
 <!-- The commands that lead to one visible result, with what confirms that they worked. Outline any security considerations, if applicable. -->
 

@@ -21,6 +21,8 @@ _skip_if_exists:
   - scripts/package/windows
   - upstream.env
   - packaging/windows/*.wxs
+  # The root module, which names the repositories and the accounts of the project; infra/webhook/ is managed.
+  - infra/main.tf
 # The manifests come from the tools of the system, so that they have the latest versions it supports; the project owns them. The Git hooks come from `mise run init` instead, which every clone runs.
 _tasks:
   - "git rev-parse --git-dir >/dev/null 2>&1 || git init -q -b main"
@@ -64,6 +66,9 @@ _message_after_copy: |
     mise run init && mise run fmt
   {% if packaging and "flatpak" in packages %}
     mise run update:crates
+  {% endif %}
+  {% if webhook %}
+    tofu -chdir=infra init -backend=false
   {% endif %}
   {% if license == "none" %}
     # Add LICENSE.txt, which every commit requires.
@@ -219,6 +224,18 @@ github:
   help: Does the project run CI on GitHub Actions?
   default: true
 
+follow:
+  type: bool
+  help: Should a new release of the upstream project be published without review once CI passes on its packages?
+  default: false
+  when: "{{ packaging and packages and github }}"
+
+webhook:
+  type: bool
+  help: Should a webhook of the upstream project start this at once, through a Cloudflare Worker that OpenTofu deploys, rather than the daily check alone?
+  default: false
+  when: "{{ packaging and packages and github }}"
+
 license:
   type: str
   help: The license, which LICENSE.txt gets from GitHub's license API, with the copyright holder from Git
@@ -261,6 +278,12 @@ rust_cross:
   type: bool
   help: Whether the project builds Rust for the architecture of the server that it deploys to, which a Dioxus web app has no need of
   default: "{{ 'rust' in languages and deploy and dioxus != 'web' }}"
+  when: false
+
+opentofu:
+  type: bool
+  help: Whether the project has OpenTofu code, of its own or for the webhook
+  default: "{{ 'opentofu' in languages or webhook }}"
   when: false
 
 versioned:

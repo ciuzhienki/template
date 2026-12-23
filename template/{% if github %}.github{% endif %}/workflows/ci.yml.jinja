@@ -1,7 +1,7 @@
 # region TEMPLATE MANAGED
 # endregion
 {% if packaging and packages %}
-# Runs `mise run ci`, once for each tree of files, and builds every package of {{ upstream_title }} at UPSTREAM_REF of upstream.env with packages.yml: on every change, every week, since a new runtime or the main branch of {{ upstream_title }} can break a build, and when the Update workflow starts it. A push to main takes the packages of a run that built them from the same files, as before the merge of a pull request, rather than build them again. For a tag such as v0.1.0-1, it publishes them with release.yml: those that the run for the push of its commit to main built and checked, or took, which `mise run release` waits for before it tags; only without such a run, as for a tag pushed by hand before CI passed, does the run for the tag check and build everything itself, from no cache.
+# Runs `mise run ci`, once for each tree of files, and builds every package of {{ upstream_title }} at UPSTREAM_REF of upstream.env with packages.yml: on every change, every week, since a new runtime or the main branch of {{ upstream_title }} can break a build, and when the Update workflow starts it. A push to main takes the packages of a run that built them from the same files, as before the merge of a pull request, rather than build them again. For a tag such as v0.1.0-1, it publishes them with release.yml: those that the run for the push of its commit to main built and checked, or took, which `mise run release` waits for before it tags{% if follow %}, or that the run for the proposal which Follow merged built and checked{% endif %}; only without such a run, as for a tag pushed by hand before CI passed, does the run for the tag check and build everything itself, from no cache.
 {% endif %}
 name: CI
 
@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
 {% if packaging and packages %}
-  # For a tag: the run of CI that passed on the same commit for a push to main, whose packages the tag publishes rather than check and build them again.
+  # For a tag: the run of CI that passed on the same commit for a push to main{% if follow %}, or for the proposal that Follow merged{% endif %}, whose packages the tag publishes rather than check and build them again.
   passed:
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -126,7 +126,12 @@ jobs:
 
   release:
     needs: [passed, check, packages]
-    if: {% raw %}${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && !contains(needs.*.result, 'failure') }}{% endraw +%}
+    # A job that times out ends as cancelled rather than failed, so this asks for the success of each job that the release needs. Add the jobs that test the packages here{% if follow %} and in notify{% endif %}.
+{%- raw %}
+    if: >-
+      ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.passed.result == 'success' &&
+          (needs.passed.outputs.run || (needs.check.result == 'success' && needs.packages.result == 'success')) }}
+{% endraw %}
     permissions:
       contents: write
       id-token: write
@@ -142,5 +147,30 @@ jobs:
       COPR_WEBHOOK: {% raw %}${{ secrets.COPR_WEBHOOK }}{% endraw +%}
 {% if "windows" in packages %}
       WINGET_TOKEN: {% raw %}${{ secrets.WINGET_TOKEN }}{% endraw +%}
+{% endif %}
+{% if follow %}
+
+  # Starts Follow as the last job of a run on main that passed, or of any run on a proposal, whose failure Follow reports there. Not in a run for a tag or a pull request.
+  notify:
+    needs: [check, reuse, packages]
+{%- raw %}
+    if: >-
+      ${{ !cancelled() &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+            !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')) ||
+           (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/feat/package-v'))) }}
+{% endraw %}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # Not while someone has disabled Follow to pause the releases.
+      - run: |
+          state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/follow.yml" --jq .state)
+          [[ $state == active ]] || exit 0
+          gh workflow run follow.yml --repo "$GITHUB_REPOSITORY" --ref main -f ci_run="$GITHUB_RUN_ID"
+        env:
+          GH_TOKEN: {% raw %}${{ github.token }}{% endraw +%}
 {% endif %}
 {% endif %}

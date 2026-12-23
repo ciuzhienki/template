@@ -24,7 +24,7 @@ cxx = md
 h = md
 hpp = md
 {% endif %}
-{% if "opentofu" in languages %}
+{% if opentofu %}
 # The files of OpenTofu, whose comments start with # as in Python, which parses the rest well enough to find them, since Vale knows no HCL: the code, its values, the templates that it renders, and .tflint.hcl.
 hcl = py
 tf = py
@@ -69,7 +69,7 @@ View = house-comments
 [*.{env,spec}]
 View = house-comments
 {% endif %}
-{% if "opentofu" in languages %}
+{% if opentofu %}
 
 [*.{hcl,tf,tftpl,tfvars}]
 View = house-comments

@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Publishes a new release of the upstream project without a person, one step for each run of the Follow workflow, which alone runs it, in a full checkout of main. It proposes the release with scripts/update/propose, which starts CI on the branch. Once that run passes and starts Follow again, it moves main to the commit of the proposal, tags it, and starts CI on the tag, which publishes the packages that the proposal built. A run that stopped halfway goes on in the next one, and a run with nothing to do changes nothing. It never moves a package back to an older version. A person publishes the first release and every rebuild of a version with `mise run release`, and holds a release back by converting its pull request to a draft or closing it.
+#
+# The token of the workflow can push, but its pushes start no run, so each new ref needs a run of CI started by name.
+#
+# usage: update/follow [-i <seconds>]
+#   -i  seconds between the tries of a request that fails (default: 5)
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+log() { "$ROOT/scripts/log" "$1" update/follow "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+hold() {
+  log W "$1"
+  exit 0
+}
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$ROOT/scripts/update/follow" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+interval=5
+while getopts i: option; do
+  case $option in
+  i) interval=$OPTARG ;;
+  *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+[[ $# == 0 && $interval =~ ^[0-9]+$ ]] || usage
+[[ ${GITHUB_ACTIONS:-} == true ]] || fail "runs in the Follow workflow alone (hint: gh workflow run follow.yml)"
+cd "$ROOT"
+
+BOT_NAME='github-actions[bot]'
+BOT_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
+
+retry() {
+  local try
+  for try in 1 2 3 4; do
+    "$@" && return
+    log W "$1 failed (try $try of 5)"
+    sleep "$interval"
+  done
+  "$@"
+}
+
+# The state of the latest run of CI for a branch or tag and a commit, started by name or by another event. The runs of a pull request, which may await approval, do not count.
+ci_state() {
+  gh run list --workflow ci.yml --event "${3:-workflow_dispatch}" --branch "$1" --commit "$2" --json status,conclusion --jq '
+    if length == 0 then "none"
+    elif .[0].status != "completed" then "running"
+    elif .[0].conclusion == "success" then "success"
+    else "failure" end'
+}
+start_ci() {
+  retry gh workflow run ci.yml --ref "$1" || fail "cannot start CI on $1 (hint: gh workflow run ci.yml --ref $1)"
+}
+publish() {
+  start_ci "$tag"
+  log I "started publication on $tag"
+}
+
+tag_and_publish() {
+  git -c user.name="$BOT_NAME" -c user.email="$BOT_EMAIL" tag -a "$tag" "$sha" -m "$tag"
+  retry git push -q --atomic origin "$sha:refs/heads/main" "refs/tags/$tag"
+  log I "tagged $sha on main as $tag"
+  publish
+}
+
+# The number and the commit of the pull request of the release, which the Update workflow may have opened as well. One that a person opened or converted to a draft, or that comes from a fork, does not count.
+proposal() {
+  gh pr list --head "$branch" --base main --state open --json number,headRefOid,author,isCrossRepository,isDraft --jq '
+    .[] | select(.author.login == "app/github-actions" and (.isCrossRepository or .isDraft | not)) | "\(.number) \(.headRefOid)"'
+}
+
+# CI starts Follow in its last job, so GitHub needs a moment to record how that run ended. Its ID never selects the commit or the packages to release.
+notification_done() {
+  [[ $(gh run view "$NOTIFYING_RUN" --json status --jq .status) == completed ]]
+}
+if [[ -n ${NOTIFYING_RUN:-} ]]; then
+  [[ $NOTIFYING_RUN =~ ^[1-9][0-9]*$ ]] || fail "invalid CI run ID"
+  retry notification_done || fail "CI run $NOTIFYING_RUN has not finished (hint: gh workflow run follow.yml)"
+fi
+
+retry git fetch -q --tags origin
+[[ $(git symbolic-ref -q --short HEAD || true) == main && $(git rev-parse HEAD) == "$(git rev-parse origin/main)" ]] ||
+  fail "not at the last commit of main (hint: check out the ref main)"
+[[ -z $(git status --porcelain) ]] || fail "the checkout has local changes"
+
+# shellcheck source=/dev/null
+. ./upstream.env
+current=$UPSTREAM_REF-$PACKAGE_RELEASE
+retry scripts/update/upstream
+# shellcheck source=/dev/null
+. ./upstream.env
+tag=$UPSTREAM_REF-$PACKAGE_RELEASE
+
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$ ]] || exit 0
+last=$(git tag --list 'v*' | sed -nE '/^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$/p' | sort -V | tail -n 1)
+if git diff --quiet && git show-ref -q --verify "refs/tags/$tag"; then
+  # Goes on where a run stopped between the push of the tag and the start of CI on it. Never for a tag that a person made, nor again after a run or a release.
+  [[ $(git for-each-ref --format='%(taggeremail:trim)' "refs/tags/$tag") == "$BOT_EMAIL" ]] || exit 0
+  sha=$(git rev-parse "refs/tags/$tag^{commit}")
+  git merge-base --is-ancestor "$sha" HEAD || exit 0
+  released=$(retry gh release list --limit 100 --json tagName --jq "any(.[]; .tagName == \"$tag\")")
+  [[ $released == false ]] || exit 0
+  state=$(retry ci_state "$tag" "$sha")
+  if [[ $state == none ]]; then publish; fi
+  exit 0
+fi
+
+# The upstream project may withdraw a release, which must not move main back.
+newest=$(printf '%s\n' "$last" "$current" "$tag" | sort -V | tail -n 1)
+if [[ $newest != "$tag" || $last == "$tag" ]]; then
+  hold "skipping $tag as main or a package release is already at this version or later"
+fi
+
+branch=feat/package-${UPSTREAM_REF//./-}
+if [[ $current == "$tag" ]]; then
+  # A person has merged the proposal or set the release on main. Only the first package of a version that is still the latest release goes out by itself.
+  [[ $PACKAGE_RELEASE == 1 && -n $last ]] || exit 0
+  latest=$(retry scripts/update/upstream -l)
+  [[ $latest == "$UPSTREAM_REF" ]] || exit 0
+  open=$(retry gh pr list --head "$branch" --base main --state open --json number --jq '.[].number')
+  [[ -z $open ]] || hold "$tag still has an open proposal"
+  sha=$(git rev-parse HEAD)
+  state=$(retry ci_state main "$sha" push)
+  [[ $state == success ]] || hold "$tag waits for CI to pass on main"
+  tag_and_publish
+  exit 0
+fi
+
+pr=$(retry proposal)
+# Until the first tag, main holds only its initial commit, and nothing has proven the accounts and the keys that publish.
+[[ -n $last || -z $pr ]] || hold "$UPSTREAM_REF waits, as a person publishes the first release (hint: take over #${pr% *}, then mise run release)"
+# propose pushes a branch again that a failed run left without a pull request, but must not push over one of a person.
+if [[ -z $pr ]] && git show-ref -q --verify "refs/remotes/origin/$branch"; then
+  [[ $(git log -1 --format=%ce "origin/$branch") == "$BOT_EMAIL" ]] ||
+    hold "$branch belongs to a person"
+fi
+if [[ -n $pr ]] && ! git merge-base --is-ancestor HEAD "${pr#* }"; then
+  old=${pr#* }
+  [[ $(git log -1 --format=%ce "$old") == "$BOT_EMAIL" ]] ||
+    hold "$UPSTREAM_REF waits, as main has moved on and a person has committed to $branch (hint: rebase it on main)"
+  [[ $(retry proposal) == "$pr" ]] || hold "the proposal changed before refresh"
+  gh pr close "${pr% *}" --comment "The next proposal will include the latest changes on main."
+  git push -q --force-with-lease="refs/heads/$branch:$old" origin --delete "$branch"
+  pr=''
+fi
+
+expected=$(git hash-object upstream.env)
+if [[ -z $pr ]]; then
+  scripts/update/propose upstream
+  pr=$(retry proposal)
+fi
+[[ -n $pr ]] || hold "$UPSTREAM_REF waits, as the pull request of $branch is a draft, closed, or of a person"
+number=${pr% *} sha=${pr#* }
+# A fix on the branch may change the build, but not the version.
+[[ $(git rev-parse "$sha:upstream.env") == "$expected" ]] || hold "#$number no longer proposes $tag"
+
+# propose has just made the branch and started CI on it, which starts Follow again.
+if git show-ref -q --verify "refs/heads/$branch"; then exit 0; fi
+
+state=$(retry ci_state "$branch" "$sha")
+case $state in
+none)
+  # The run that opened the pull request stopped before it started CI.
+  start_ci "$branch"
+  exit 0
+  ;;
+running)
+  log I "CI is running on $branch"
+  exit 0
+  ;;
+failure)
+  reported=$(retry gh pr view "$number" --json comments --jq "any(.comments[]; .author.login == \"app/github-actions\" and (.body | contains(\"CI failed on $sha\")))")
+  [[ $reported != true ]] || hold "$UPSTREAM_REF waits, as CI failed on #$number (hint: rerun its failed jobs or push a fix)"
+  gh pr comment "$number" --body "CI failed on $sha. Rerun the failed jobs or push a fix to main or this branch. Follow will resume after CI passes."
+  fail "CI fails on #$number, so $UPSTREAM_REF waits"
+  ;;
+success) ;;
+*) fail "unknown CI state on $branch" ;;
+esac
+
+# A person may have held the release back, changed the branch, or pushed to main since.
+retry git fetch -q origin
+[[ $(retry proposal) == "$pr" ]] || hold "$UPSTREAM_REF waits for the next run, as #$number changed before publication"
+git merge-base --is-ancestor origin/main "$sha" ||
+  hold "$UPSTREAM_REF waits for the next run, as main has moved on before publication on #$number"
+
+tag_and_publish
+
+# Deletes the branch only at the commit that passed. GitHub may have deleted it already.
+git push -q --force-with-lease="refs/heads/$branch:$sha" origin --delete "$branch" || true
+gh pr list --base main --state open --json number,headRefName,author,isCrossRepository,isDraft --jq '
+  .[] | select(.author.login == "app/github-actions" and (.isCrossRepository or .isDraft | not)
+    and (.headRefName | test("^feat/package-v[0-9]+-[0-9]+-[0-9]+$"))) | .number' |
+  while read -r old; do
+    ((old >= number)) || gh pr close "$old" --comment "$tag supersedes this proposal."
+  done || log W "could not close older proposals"

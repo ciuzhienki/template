@@ -36,6 +36,10 @@ upstream)
   branch=feat/package-${UPSTREAM_REF//./-}
   title="feat: package $UPSTREAM_NAME $UPSTREAM_REF"
   body="$UPSTREAM_NAME has released $UPSTREAM_REF ($UPSTREAM_URL). Merge once CI passes, then run \`mise run release\` on main, which tags \`$UPSTREAM_REF-$PACKAGE_RELEASE\`, to publish the packages."
+  # Follow publishes every release but the first.
+  if [[ -f .github/workflows/follow.yml && -n $(git ls-remote --tags origin 'v*') ]]; then
+    body="$UPSTREAM_NAME has released $UPSTREAM_REF ($UPSTREAM_URL). Once CI passes, the Follow workflow merges this and publishes \`$UPSTREAM_REF-$PACKAGE_RELEASE\`. To hold the release, convert this to a draft. To go on, mark it as ready and run Follow."
+  fi
   ;;
 runtime)
   manifest=$(echo packaging/flatpak/*.yml)

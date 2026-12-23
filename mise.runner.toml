@@ -42,6 +42,6 @@ run = "arbitre --config-file .config/arbitre.yaml .github/workflows/*.yml"
 # The jobs can skip optional tools on a developer's machine. Require them on the runner.
 [tasks."check:runner"]
 run = [
-  'for tool in cmake ninja cargo-nextest cargo-llvm-cov cargo-zigbuild zig dx nginx pandoc-crossref rpmbuild rpmspec sq gpgv rsync; do command -v "$tool" || { echo "Missing $tool" >&2; exit 1; }; done',
+  'for tool in cmake ninja cargo-nextest cargo-llvm-cov cargo-zigbuild zig dx nginx node pandoc-crossref rpmbuild rpmspec sq gpgv rsync; do command -v "$tool" || { echo "Missing $tool" >&2; exit 1; }; done',
   'source scripts/jobs/common && find_browser',
 ]

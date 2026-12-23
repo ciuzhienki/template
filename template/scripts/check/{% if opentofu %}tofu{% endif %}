@@ -29,7 +29,7 @@ for dir in "$@"; do
   fi
   output=$(tofu -chdir="$dir" init -backend=false -input=false -lockfile=readonly -no-color 2>&1) || {
     printf '%s\n' "$output" >&2
-    log E "$dir: tofu init fails (hint: check the network or update and commit .terraform.lock.hcl if provider selections changed)"
+    log E "$dir: tofu init fails (hint: check the network, or update .terraform.lock.hcl with tofu -chdir=$dir init -backend=false and commit it)"
     status=1
     continue
   }
