@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# Publishes the packages in dist/, which CI built, as the release of <tag>, such as v0.1.0-1, that `mise run release` made: the release of the upstream project and the package release that upstream.env names, which the tag must match. It holds every package, the RPM and the Debian packages too, which Copr and the APT repository of scripts/publish/apt also serve, each a repository that updates with the system. Every file names the version and the package release already: the RPM and the Debian packages as their tools name them, such as ffplayx-0.1.0-1.fc45.x86_64.rpm and ffplayx_0.1.0-1~debian.13~trixie_amd64.deb, and the others as the scripts of scripts/package/ do, such as ffplayx-0.1.0-1-x64.msi and ffplayx-0.1.0-1-x86_64.flatpak, so that a file of v0.1.0-2 differs in name from that of v0.1.0-1; it refuses a file that names another, such as of a branch. It publishes them all with `goreleaser`, as .goreleaser.yaml says, and then, if COPR_WEBHOOK holds the webhook of the package in Copr, builds the RPM there from the main branch, which the tag marks.
+# Publishes the packages in dist/, which CI built, as the release of <tag>, such as v0.1.0-1, that `mise run release` made: the release of the upstream project and the package release that upstream.env names, which the tag must match. It holds every package, the RPM and the Debian packages too, which Copr and the APT repository of scripts/publish/apt also serve, each a repository that updates with the system. Every file names the version and the package release already: the RPM and the Debian packages as their tools name them, such as ffplayx-0.1.0-1.fc45.x86_64.rpm and ffplayx_0.1.0-1~debian.13~trixie_amd64.deb, whose ~ become . in the release, and the others as the scripts of scripts/package/ do, such as ffplayx-0.1.0-1-x64.msi and ffplayx-0.1.0-1-x86_64.flatpak, so that a file of v0.1.0-2 differs in name from that of v0.1.0-1; it refuses a file that names another, such as of a branch. It publishes them all with `goreleaser`, as .goreleaser.yaml says, and then, if COPR_WEBHOOK holds the webhook of the package in Copr, builds the RPM there from the main branch, which the tag marks.
 #
 # usage: publish/release <tag>
 set -euo pipefail
@@ -80,7 +80,10 @@ for key in "${required[@]}"; do
 done
 ((${#files[@]} == ${#required[@]})) || fail "unexpected packages for $tag"
 for file in "${files[@]}"; do
-  [[ $file != dist/*/* ]] || mv "$file" dist/
+  # GitHub puts a . in place of each ~ in the name of a file, and SHA256SUMS must list the name that people download, or `sha256sum -c --ignore-missing` skips it. The version in the package keeps its ~.
+  target=${file##*/}
+  target=dist/${target//\~/.}
+  [[ $file == "$target" ]] || mv "$file" "$target"
 done
 find dist -mindepth 1 -type d -empty -delete
 notes=$(mktemp)

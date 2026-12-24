@@ -210,7 +210,7 @@ chmod +x "$tmp/packaging-gh/gh"
     [[ $(wc -l <"$tmp/packaging-gh.log") == 2 && -z $(git status --porcelain) ]]
 ) || fail "packaging: update/propose runs outside of the Update workflow, does not propose the runtime on its branch, or does not leave main clean"
 
-# publish/release gathers the files from the folders of the artifacts, each named after the version and the package release already, and hands them all to goreleaser, a stand-in that lists them; it refuses a file of another release, or of a branch.
+# publish/release gathers the files from the folders of the artifacts, each named after the version and the package release already, and hands them all to goreleaser, a stand-in that lists them, with a . for each ~ in their names, as GitHub would rename them after SHA256SUMS lists them; it refuses a file of another release, or of a branch.
 mkdir -p "$tmp/packaging-goreleaser"
 printf '#!/usr/bin/env bash\nls dist >"%s"\n' "$tmp/packaging-published" >"$tmp/packaging-goreleaser/goreleaser"
 chmod +x "$tmp/packaging-goreleaser/goreleaser"
@@ -231,7 +231,7 @@ chmod +x "$tmp/packaging-goreleaser/goreleaser"
     ! scripts/publish/release v0.1.0-2 2>/dev/null &&
     [[ ! -f $tmp/packaging-published ]] &&
     mv "$tmp/missing.exe" dist/windows/demo-app-0.1.0-2-arm64.exe &&
-    find dist -type f -printf '%f\n' | sort >"$tmp/expected-packages" &&
+    find dist -type f -printf '%f\n' | tr '~' . | sort >"$tmp/expected-packages" &&
     scripts/publish/release v0.1.0-2 &&
     diff "$tmp/expected-packages" <(sort "$tmp/packaging-published") &&
     echo stale >dist/demo-app-0.1.0-1.fc45.x86_64.rpm &&
