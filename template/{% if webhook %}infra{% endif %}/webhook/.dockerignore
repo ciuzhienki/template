@@ -1,7 +1,0 @@
-# TEMPLATE MANAGED
-*
-!relay.mjs
-!sources.mjs
-!targets.mjs
-!server.mjs
-!Dockerfile

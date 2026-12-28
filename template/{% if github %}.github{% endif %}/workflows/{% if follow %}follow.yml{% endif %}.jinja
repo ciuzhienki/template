@@ -1,5 +1,5 @@
 # TEMPLATE MANAGED
-# Publishes a new release of {{ upstream_title }} with scripts/update/follow, one step for each run. The first run proposes the release, and the next one merges and tags it once CI has passed. The job notify of ci.yml starts it{% if webhook %}, and so does the webhook of infra/{% endif %}. A run by hand looks for a release at once.
+# Publishes a new release of {{ upstream_title }} with scripts/update/follow, one step for each run. The first run proposes the release, and the next one merges and tags it once CI has passed. The job notify of ci.yml starts it, also after CI on a proposal of the daily Update workflow. A run by hand looks for a release at once.
 name: Follow
 
 on:

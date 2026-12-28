@@ -23,7 +23,7 @@ CMakeUserPresets.json
 node_modules/
 *.tsbuildinfo
 {% endif %}
-{% if opentofu %}
+{% if "opentofu" in languages %}
 .terraform/
 *.tfstate
 *.tfstate.*

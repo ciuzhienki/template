@@ -30,10 +30,10 @@ setup packaging
 check packaging .copr/Makefile .gitattributes .goreleaser.yaml .config/mise/conf.d/packaging.toml mise.runner.toml upstream.env packaging/rpm/demo-app.spec packaging/windows/demo-app.wxs \
   packaging/deb/{control,rules} scripts/package/{srpm,deb,flatpak,windows} scripts/check/flatpak scripts/update/{upstream,crates,runtime,propose} scripts/publish/{release,apt,winget} scripts/{flatpak-image,describe} \
   .github/workflows/{ci,packages,release,update}.yml
-# Only a project that asks for them publishes releases without a person or has a webhook.
-{ [[ ! -e $dir/.github/workflows/follow.yml && ! -e $dir/scripts/update/follow && ! -e $dir/infra && ! -e $dir/.config/mise/conf.d/opentofu.toml ]] &&
+# Only a project that asks for them publishes releases without a person.
+{ [[ ! -e $dir/.github/workflows/follow.yml && ! -e $dir/scripts/update/follow ]] &&
   ! grep -qiE 'follow|workflow_dispatch"' "$dir"/.github/workflows/{ci,passed}.yml; } ||
-  fail "packaging: a project gets Follow or the webhook, which are off by default"
+  fail "packaging: a project gets Follow, which is off by default"
 # A release tags v<version>-<release> of the spec, once UPSTREAM_REF is the tag of that version and CI passed on the commit on GitHub, as the stand-in for gh answers, without running ci, which the stand-in for mise records as the job full does; the first one tags the initial commit, as main has no other before it.
 mkdir "$tmp/packaging-bin"
 cat >"$tmp/packaging-bin/mise" <<STUB
