@@ -2,8 +2,8 @@
 {
 	"vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
 	"files": {
-		// Copier writes .copier-answers.yml in its own style on each update, and `rumdl` formats the Markdown.
-		"includes": ["**", "!.copier-answers.yml", "!**/*.md"]
+		// Copier writes .copier-answers.yml in its own style on each update, `rumdl` formats the Markdown, and scripts/data writes its catalog with one line for each file.
+		"includes": ["**", "!.copier-answers.yml", "!**/*.md", "!data/catalog.json"]
 	},
 	"linter": {
 		"rules": {

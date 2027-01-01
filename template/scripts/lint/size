@@ -36,7 +36,7 @@ sources() {
       NR % 3 == 1 { file = $0 } NR % 3 == 2 { attribute = $0 } NR % 3 == 0 { value[file, attribute] = $0; files[file] = 1 }
       END {
         for (f in files) {
-          if (value[f, "linguist-generated"] == "set" || f ~ /(^|\/)([^\/]*\.lock|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml)$/) continue
+          if (value[f, "linguist-generated"] == "set" || f ~ /(^|\/)([^\/]*\.lock|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml)$|^data\/catalog\.json$/) continue
           print value[f, "cohesive"], f
         }
       }' |

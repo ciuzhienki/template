@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# The job of scripts/test that renders data alone: the catalog of experimental data that lint:data checks, and scripts/data, with tests/data/.
+set -euo pipefail
+# shellcheck source=scripts/jobs/common
+. "$(dirname "$0")/common"
+begin
+
+render data --data data=true
+setup data
+check data .config/mise/conf.d/data.toml docs/style/data.md scripts/data/{__main__,archive,catalog,release}.py
+dir=$tmp/data
+# The commit hook refuses a catalog that lint:data does, and mise passes the arguments of the task on.
+(
+  cd "$dir" &&
+    mise run --quiet data list &&
+    mkdir data &&
+    echo '{}' >data/catalog.json &&
+    git add data &&
+    ! git commit -qm 'feat: add a catalog' 2>"$tmp/data-commit" &&
+    grep -q 'the catalog needs schema 1' "$tmp/data-commit" &&
+    git rm -rqf data
+) || fail "data: the commit hook accepts a wrong catalog, or the task data fails"
+cp "$src/tests/data/data.test.py" "$dir/scripts/data/"
+python3 -B "$dir/scripts/data/data.test.py" || fail "data: scripts/data fails its tests"
+log I "data passes the tests of scripts/data"

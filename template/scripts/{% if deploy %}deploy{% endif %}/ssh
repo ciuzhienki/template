@@ -123,12 +123,24 @@ if ((rollback)); then
   exit
 fi
 
-# The server names the release by its own clock, to the microsecond, so that the deploys of every machine sort by time, and two in one second do not share a directory.
+# The server names the release by its own clock, to the microsecond, so that the deploys of every machine sort by time, and two in one second do not share a directory. After its clock went back, the name is the one a microsecond after the newest release, which -b and -k would otherwise take for the newer one.
 # Reserve a new directory before the transfer. A collision must never overwrite another upload.
 # shellcheck disable=SC2016 # Expanded on the server.
 names=$(remote '
   mkdir -p releases
-  release=$(date -u +%Y%m%d-%H%M%S.%6N)
+  format=+%Y%m%d-%H%M%S.%6N
+  release=$(date -u "$format")
+  shopt -s nullglob
+  releases=(releases/[0-9]*/)
+  if ((${#releases[@]})); then
+    last=$(basename "${releases[${#releases[@]} - 1]}")
+    if [[ $last =~ ^[0-9]{8}-[0-9]{6}[.][0-9]{6}$ && ! $release > $last ]]; then
+      seconds=$(date -u -d "${last:0:8} ${last:9:2}:${last:11:2}:${last:13:2}" +%s)
+      next=$((10#${last:16} + 1))
+      printf -v release "@%d.%06d" $((seconds + next / 1000000)) $((next % 1000000))
+      release=$(date -u -d "$release" "$format")
+    fi
+  fi
   mkdir -m 755 -- "releases/.$release"
   echo "$release $(readlink current || true)"')
 read -r release previous <<<"$names"

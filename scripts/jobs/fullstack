@@ -92,6 +92,18 @@ chmod +x "$tmp/remote-shell" "$tmp/interrupted/rsync"
     [[ $(<"$tmp/server/current/index.html") == 2 && $(scripts/host-arch server) == "$(uname -m)" ]] &&
     rm -r site
 ) || fail "fullstack: deploy/ssh does not ship, keep, restart, or roll back, or host-arch does not name the architecture of the server"
+# A release follows the newest one even where the clock of the server went back, here across the end of a year, and -b finds that one.
+(
+  cd "$tmp/fullstack" &&
+    export RSYNC_RSH=$tmp/remote-shell &&
+    mkdir -p "$tmp/clock/releases/29991231-235959.999999" &&
+    echo page >page.txt &&
+    scripts/deploy/ssh -s page.txt server "$tmp/clock" 2>/dev/null &&
+    [[ $(readlink "$tmp/clock/current") == releases/30000101-000000.000000 ]] &&
+    scripts/deploy/ssh -b server "$tmp/clock" 2>/dev/null &&
+    [[ $(readlink "$tmp/clock/current") == releases/29991231-235959.999999 ]] &&
+    rm page.txt
+) || fail "fullstack: deploy/ssh names a release before the newest one when the clock went back"
 # deploy/ssh takes files, a name with a colon included, and several sources, and refuses two that give the same name, a link, and a missing file.
 (
   cd "$tmp/fullstack" &&

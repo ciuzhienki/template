@@ -257,6 +257,12 @@ pandoc:
   default: false
   when: "{{ not packaging }}"
 
+data:
+  type: bool
+  help: Does the project keep experimental data, such as measurements, in GitHub releases instead of Git?
+  default: false
+  when: "{{ not packaging }}"
+
 # Copier derives these from the answers and neither asks for nor stores them.
 package:
   type: str

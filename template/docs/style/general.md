@@ -36,6 +36,7 @@ This guide holds the rules that span files and resist automation. File-specific 
 
 - Add a case to an existing test, as a row of a table or a parameter, before writing a new test, and give each test a behavior that no other test checks.
 - Keep unit tests fast and off the network, so that their time is their own; a test that needs more is of another type, which its name gives, and its runner reports the slow ones.
+- Check deterministic results in CI, and measure speed on a named machine without other load, since a shared runner varies more than most changes do.
 
 ## Workspace
 
@@ -49,7 +50,7 @@ This guide holds the rules that span files and resist automation. File-specific 
 
 Prefer the following top-level directories unless the project or its tooling requires others: `archives/`, `assets/`, `build/`, `checkpoints/`, `config/`, `dist/`, `docs/`, `examples/`, `infra/`, `logs/`, `packaging/`, `public/`, `secrets/`, `scripts/`, `src/`, `tests/`, and `vendor/`.
 
-- `archives/`: Store raw or staged material; avoid routine access.
+- `archives/`: Store raw or staged material; avoid routine access. Git ignores `archives/lab/`, the place for local experiments.
 - `vendor/`: Store third-party files, which no formatter or linter touches; mark those that live elsewhere `linguist-vendored` in `.gitattributes`.
 - `src/`: Align code units (modules, namespaces, packages) with the directory structure, and keep naming and hierarchy consistent. Use language-specific visibility conventions to distinguish internal implementation details (e.g., underscore-prefixed names where applicable). Keep public import paths concise; avoid unnecessary internal directory levels.
 - `tests/`: Store only system tests and project-wide shared fixtures. Keep unit and integration tests alongside their source files; short tests do not require separate files. Name standalone test files `<name>[.<type>].test.<ext>`, with a type from `scripts/lint/test-names` or one that its `-t` option adds, where the test runner supports it; otherwise, follow its discovery conventions.

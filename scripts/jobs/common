@@ -51,9 +51,9 @@ check() {
   for file in "$@"; do
     [[ -e $dir/$file ]] || fail "$name: $file is missing"
   done
-  # Copier keeps the modes of the template, and Git skips a hook that cannot run.
+  # Copier keeps the modes of the template, and Git skips a hook that cannot run. A module that a script imports has no shebang and needs no mode.
   while IFS= read -r -d '' file; do
-    [[ -x $file ]] || fail "$name: ${file#"$dir"/} is not executable (hint: git add --chmod=+x its source in template/)"
+    [[ -x $file || $(head -n 1 "$file") != '#!'* ]] || fail "$name: ${file#"$dir"/} is not executable (hint: git add --chmod=+x its source in template/)"
   done < <(find "$dir/scripts" -type f -print0)
   # A subshell tested with || ignores set -e, so the commands are chained. The steps follow copier.yml: the formatters run first, since the tools of the system write the manifests in their own style, and the hooks of the first commit then run lint on every file, a configuration among them; check/template fails on a managed file that the formatters change.
   (

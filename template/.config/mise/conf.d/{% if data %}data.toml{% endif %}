@@ -1,0 +1,9 @@
+# TEMPLATE MANAGED
+# The scripts need Python 3.11 or later alone, without a package.
+[tasks.data]
+description = "Keep experimental data in GitHub releases instead of Git: list, add, fetch, verify, extract, or publish, as docs/style/data.md explains"
+run = "python3 -EsB scripts/data"
+
+[tasks."lint:data"]
+description = "Check data/catalog.json, offline: its fields, protocols, paths, digests, sizes, and the variables of its commands"
+run = "python3 -EsB scripts/data lint"
